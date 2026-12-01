@@ -10,6 +10,10 @@ public sealed record QuotaState(QuotaWindow? Quota, DateTimeOffset? LastSuccess,
     public bool IsStale(DateTimeOffset now) => Quota is not null &&
         (Status != ReadStatus.Ready || LastSuccess is null || now - LastSuccess >= TimeSpan.FromMinutes(10) ||
          (Quota.ResetsAt is { } reset && now >= reset));
+    internal static bool InvalidatesSnapshot(ReadStatus status) =>
+        status is ReadStatus.NotSignedIn or ReadStatus.ApiKey or ReadStatus.UnsupportedAccount or
+            ReadStatus.NoWeeklyWindow or ReadStatus.NoQuotaWindow or ReadStatus.CredentialsExpired or
+            ReadStatus.CredentialsUnavailable or ReadStatus.AuthConfigurationUnsupported;
     public QuotaState Apply(QuotaRead read, DateTimeOffset now)
     {
         if (read.Selection is { IsValid: false } && read.Status is ReadStatus.Ready or ReadStatus.NoQuotaWindow or ReadStatus.NoWeeklyWindow)
@@ -18,7 +22,7 @@ public sealed record QuotaState(QuotaWindow? Quota, DateTimeOffset? LastSuccess,
         if (read.Status == ReadStatus.Ready && read.Quota is not null)
             return new(read.Quota, now, ReadStatus.Ready, read.Selection, read.ResetCards, cardsReadAt);
         // Do not retain the previous account's numbers after a login/provider/window change.
-        if (read.Status is ReadStatus.NotSignedIn or ReadStatus.ApiKey or ReadStatus.UnsupportedAccount or ReadStatus.NoWeeklyWindow or ReadStatus.NoQuotaWindow or ReadStatus.CredentialsExpired or ReadStatus.CredentialsUnavailable or ReadStatus.AuthConfigurationUnsupported)
+        if (InvalidatesSnapshot(read.Status))
             return new(null, null, read.Status, read.Selection,
                 read.Status is ReadStatus.NoWeeklyWindow or ReadStatus.NoQuotaWindow ? read.ResetCards : null,
                 read.Status is ReadStatus.NoWeeklyWindow or ReadStatus.NoQuotaWindow ? cardsReadAt : null);
@@ -106,7 +110,7 @@ public sealed record QuotaState(QuotaWindow? Quota, DateTimeOffset? LastSuccess,
     }
     public static string StatusText(ReadStatus status) => status switch
     {
-        ReadStatus.Ready => "每 30 秒刷新 · 悬停即刷新",
+        ReadStatus.Ready => "每 30 秒自动刷新",
         ReadStatus.Connecting => "正在读取…",
         ReadStatus.NotSignedIn => "请先在 Codex 中登录",
         ReadStatus.ApiKey => "API Key 模式无订阅额度",

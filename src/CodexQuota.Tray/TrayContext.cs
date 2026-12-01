@@ -60,6 +60,7 @@ internal sealed class TrayContext : ApplicationContext
     private QuotaDataSource? _activeSource;
     private QuotaDataSource? _quotaSource;
     private readonly QuotaCleanupPresentation _cleanup = new();
+    private readonly QuotaRefreshPresentation _quotaPresentation = new();
     private readonly SourceReadDiagnostics _connectionDiagnostics;
     private volatile bool _winnerInvalidated;
     private readonly SafeLog _log = new();
@@ -161,7 +162,6 @@ internal sealed class TrayContext : ApplicationContext
         _tray.DoubleClick += (_, _) => BeginRefresh();
         _tray.Selected += (_, _) => AcknowledgeForecast();
         _tray.LinkActivated += OpenResetLink;
-        _tray.HoverEntered += (_, _) => BeginRefresh(RefreshTrigger.Hover);
         _tray.Diagnostic += _log.Record;
         _menu.Opening += (_, _) => { ApplyTheme(); Render(); ApplyStartupState(_startupManager.Inspect()); };
         ApplyTheme();
@@ -343,6 +343,7 @@ internal sealed class TrayContext : ApplicationContext
         _sourcePreference = _sourcePreferences.Save(source);
         _log.Record(_sourcePreference);
         _state = QuotaState.Initial; // Clears quota, resets, credits, plan and timestamps together.
+        _quotaPresentation.Clear();
         _hoverState = null;
         _nextHoverChange = null;
         _refreshPolicy = new();
@@ -401,6 +402,27 @@ internal sealed class TrayContext : ApplicationContext
         // outlive this source selection, but never this read's ownership lifetime.
         var uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         var mutationSequence = _autoReset.MutationSequence;
+        var attempts = new List<AutoSourceDiagnostic>();
+        void Trace(AutoSourceDiagnostic diagnostic)
+        {
+            if (diagnostic.Stage == AutoSourceStage.AttemptFailed)
+                attempts.Add(diagnostic); // The router emits synchronously and reads sources sequentially.
+            Record(request, diagnostic);
+            if (QuotaRefreshPresentation.CanInvalidate(diagnostic))
+            {
+                uiContext.Post(_ => request.TryApply(() =>
+                {
+                    if (_exiting || !_quotaPresentation.ObserveInvalidation(diagnostic)) return;
+                    // Known account/window changes must not show the old values while other sources are being tried.
+                    if (_quotaSource == diagnostic.Source)
+                    {
+                        _state = _state.Apply(new(diagnostic.Status), DateTimeOffset.UtcNow);
+                        _hoverState = null;
+                    }
+                    Render();
+                }), null);
+            }
+        }
         try
         {
             var read = await router.ReadAsync((source, token) =>
@@ -409,7 +431,7 @@ internal sealed class TrayContext : ApplicationContext
                     cleanupProgress: progress => uiContext.Post(_ => ObserveCleanup(request, progress), null),
                     // Once this round sends a mutation, all retry/fallback sessions are read-only.
                     cleanupStop: _stop.Token, autoReset: _autoReset.MutationSequence == mutationSequence ? _autoReset : null).ReadAsync(token),
-                request.Token, diagnostic => Record(request, diagnostic));
+                request.Token, Trace);
             request.TryApply(() =>
             {
                 if (_exiting) return;
@@ -425,6 +447,7 @@ internal sealed class TrayContext : ApplicationContext
                     _state.Selection?.PlanType != read.Selection?.PlanType
                     ? null : _state.Quota?.DisplayPercent;
                 _state = _state.Apply(read, _cleanup.ResultReadAt(request, read, resultSource, now));
+                _quotaPresentation.Complete(_state, resultSource, attempts, _autoReset.MutationSequence);
                 CompleteDiagnostics(request, read.Status,
                     read.Status == ReadStatus.Ready ? SourceReadOutcome.Succeeded : SourceReadOutcome.Failed,
                     now, read.Status == ReadStatus.Ready ? router.ActiveSource : null);
@@ -462,6 +485,7 @@ internal sealed class TrayContext : ApplicationContext
                 CompleteDiagnostics(request, ReadStatus.Unavailable, SourceReadOutcome.UnexpectedFailure,
                     now, failure: SourceReadFailureDiagnostic.FromException(error));
                 _state = _state.Apply(new(ReadStatus.Unavailable), now);
+                _quotaPresentation.Complete(_state, null, attempts, _autoReset.MutationSequence);
                 StopAnimation();
                 _log.Record(ReadStatus.Unavailable);
             });
@@ -624,8 +648,10 @@ internal sealed class TrayContext : ApplicationContext
         _autoResetItem.ToolTipText = "在重置卡到期前 60 秒（1 分钟）自动尝试使用。\n" + AutoResetStatusText + "\n" + _autoResetPreference.Explanation +
             "\n仅自动尝试免费获得且即将到期的重置卡；最终资格由服务端决定，不购买付费额度。";
         _autoResetItem.AccessibleDescription = _autoResetItem.ToolTipText;
-        var stale = _state.IsStale(now);
-        var percent = _state.Quota?.DisplayPercent;
+        var displayState = QuotaDisplayState();
+        var isRetained = !ReferenceEquals(displayState, _state);
+        var stale = displayState.IsStale(now);
+        var percent = displayState.Quota?.DisplayPercent;
         var switching = _requests.SwitchPending;
         foreach (var item in _sourceItems)
         {
@@ -672,12 +698,18 @@ internal sealed class TrayContext : ApplicationContext
             previous?.Dispose();
             _rendered = key;
         }
-        if (!ReferenceEquals(_hoverState, _state) || _nextHoverChange is { } change && now >= change)
+        if (!ReferenceEquals(_hoverState, displayState) || _nextHoverChange is { } change && now >= change)
         {
-            _hoverState = _state;
-            _nextHoverChange = HoverCardModel.NextChange(_state, now);
-            var hover = HoverCardModel.Create(_state, now, _speedView,
+            _hoverState = displayState;
+            _nextHoverChange = HoverCardModel.NextChange(displayState, now);
+            var hover = HoverCardModel.Create(displayState, now, _speedView,
                 _cleanup.RefreshPaused ? _cleanup.Status : null);
+            if (isRetained && _quotaPresentation.RetainedCardsUnconfirmed(_autoReset.MutationSequence))
+                hover = hover with
+                {
+                    CardNote = "重置卡状态待确认",
+                    AccessibleText = hover.AccessibleText + "\n重置卡状态待确认"
+                };
             if (resetPresentation.IsVisible)
                 hover = hover with
                 {
@@ -690,7 +722,7 @@ internal sealed class TrayContext : ApplicationContext
             if (_cleanup.RefreshPaused)
                 hover = hover with { AccessibleText = hover.AccessibleText + "\n" + _cleanup.SourceExplanation(_requests.Source) +
                     (_quotaSource is { } displayedQuotaSource ? "\n已显示额度来源：" + displayedQuotaSource.DisplayName() : "") };
-            else if (_state.Status != ReadStatus.Ready)
+            else if (!isRetained && _state.Status != ReadStatus.Ready)
                 hover = hover with
                 {
                     Status = SourceDisplayText() + " · " + SourceStatusText(),
@@ -703,6 +735,10 @@ internal sealed class TrayContext : ApplicationContext
         }
         _tray.EnsureVisible();
     }
+
+    private QuotaState QuotaDisplayState() =>
+        !_cleanup.RefreshPaused && !_requests.ReadsBlocked && _quotaPresentation.TryGetRetained(_autoReset.MutationSequence, out var snapshot)
+            ? snapshot! : _state;
 
     private string SourceDisplayText() => _cleanup.RefreshPaused ? _requests.Source.DisplayName() : _requests.Source == QuotaDataSource.Auto
         ? "自动" + (_activeSource is { } source ? (_state.Status == ReadStatus.Ready ? "（" : "（上次：") + source.DisplayName() + "）" : "（尚未找到）")
@@ -818,7 +854,7 @@ internal sealed class TrayContext : ApplicationContext
             _cleanup.RefreshPaused || _requests.ReadsBlocked || _requests.SwitchPending);
         if (wake is null) { _clock.Stop(); return; }
         var due = wake.Value;
-        if (HoverCardModel.NextChange(_state, now) is { } change && change < due) due = change;
+        if (HoverCardModel.NextChange(QuotaDisplayState(), now) is { } change && change < due) due = change;
         var delay = Math.Max(100, Math.Min(int.MaxValue, Math.Ceiling((due - now).TotalMilliseconds)));
         _clock.Interval = (int)delay;
         _clock.Start();

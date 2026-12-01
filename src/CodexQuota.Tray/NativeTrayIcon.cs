@@ -55,7 +55,6 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         }
     }
     public event EventHandler? DoubleClick;
-    public event EventHandler? HoverEntered;
     public event EventHandler? EnvironmentChanged;
     public event EventHandler? ClockOrResumeChanged;
     public event Action<TrayDiagnostic>? Diagnostic;
@@ -182,7 +181,6 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         var entered = _hover.Enter();
         if (entered) _hoverSession.Reset();
         _hoverSession.Open(fromShell, !fromShell || (TryGetBounds(out var bounds) && bounds.Contains(Cursor.Position)));
-        if (entered) HoverEntered?.Invoke(this, EventArgs.Empty);
         if (_popup.IsActive) _hoverSession.Suppress();
         ShowHoverPopup();
         _hoverTimer.Start();

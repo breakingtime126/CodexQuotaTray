@@ -190,11 +190,11 @@ internal static class Tests
             animation.Start(ReadStatus.Ready, 98, 97, false, 0, true);
             Check(animation.Sample(97, false, 100).IsActive && !animation.Sample(97, false, 420).IsActive, "animation always returns to idle");
             var hover = new HoverRefreshGate();
-            Check(hover.Enter() && !hover.Enter(), "one refresh per hover entry");
+            Check(hover.Enter() && !hover.Enter(), "one popup session per hover entry");
             hover.Leave(); Check(hover.Enter(), "hover reentry rearms");
             var now = DateTimeOffset.UtcNow;
             var refresh = new RefreshPolicy();
-            Check(refresh.TryBegin(now, RefreshTrigger.Manual) && !refresh.TryBegin(now, RefreshTrigger.Hover), "in-flight refresh coalescing");
+            Check(refresh.TryBegin(now, RefreshTrigger.Manual) && !refresh.TryBegin(now, RefreshTrigger.Automatic), "in-flight refresh coalescing");
             refresh.Complete(ReadStatus.RateLimited, now);
             Check(!refresh.TryBegin(now.AddSeconds(299), RefreshTrigger.Manual), "rate limit cooldown");
             var executable = Assembly.GetExecutingAssembly().Location;

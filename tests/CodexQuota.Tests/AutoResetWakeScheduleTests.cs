@@ -26,7 +26,7 @@ internal static class AutoResetWakeScheduleTests
             wake.ReadStarted(now.AddSeconds(6));
             Check.Null(wake.Deadline);
             refresh.Complete(ReadStatus.Ready, now.AddSeconds(8));
-            Check.Equal(now.AddSeconds(38), wake.NextWake(refresh)!.Value);
+            Check.Equal(now.AddSeconds(36), wake.NextWake(refresh)!.Value);
         });
         test("auto reset wake: due read failure consumes wake without a busy retry loop", () =>
         {
@@ -39,7 +39,7 @@ internal static class AutoResetWakeScheduleTests
             wake.Observe(true, null);
             Check.Null(wake.Deadline);
             Check.False(wake.IsDue(true, now.AddSeconds(2)));
-            Check.Equal(now.AddSeconds(32), wake.NextWake(refresh)!.Value);
+            Check.Equal(now.AddSeconds(30), wake.NextWake(refresh)!.Value);
         });
         test("auto reset wake: cooldown postpones preserved deadline without bypass or spin", () =>
         {
@@ -84,7 +84,7 @@ internal static class AutoResetWakeScheduleTests
             wake.Observe(true, now.AddSeconds(10));
             Check.False(wake.IsDue(true, now.AddMinutes(-1)));
             Check.Equal(now.AddSeconds(10), wake.Deadline!.Value);
-            Check.Equal(now.AddSeconds(-30), wake.NextWake(refresh)!.Value);
+            Check.Equal(now.AddSeconds(10), wake.NextWake(refresh)!.Value);
             wake.ReadStarted(now.AddSeconds(-30));
             Check.Equal(now.AddSeconds(10), wake.Deadline!.Value);
             Check.True(wake.IsDue(true, now.AddSeconds(10)));

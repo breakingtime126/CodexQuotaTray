@@ -688,6 +688,7 @@ ResetCardTests.Register(Test, AsyncTest);
 AutoResetCreditTests.Register(Test, AsyncTest);
 TrayHoverTests.Register(Test);
 HoverCardTests.Register(Test);
+QuotaRefreshPresentationTests.Register(Test);
 CompactHoverPresentationTests.Register(Test);
 SingleLineHoverTests.Register(Test);
 MetadataLabelTests.Register(Test);

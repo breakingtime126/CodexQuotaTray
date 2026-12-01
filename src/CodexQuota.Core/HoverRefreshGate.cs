@@ -1,6 +1,6 @@
 namespace CodexQuota.Core;
 
-/// <summary>One refresh attempt per pointer entry; staying over the icon never loops.</summary>
+/// <summary>Tracks a single popup session per pointer entry.</summary>
 public sealed class HoverRefreshGate
 {
     public bool IsInside { get; private set; }

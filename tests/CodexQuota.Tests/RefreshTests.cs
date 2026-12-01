@@ -6,7 +6,7 @@ static class RefreshTests
 
     public static void Register(Action<string, Action> test)
     {
-        test("hover: first entry refreshes once and staying never retriggers", () =>
+        test("hover: first entry opens one popup session and staying never rearms", () =>
         {
             var gate = new HoverRefreshGate();
             Check.False(gate.IsInside);
@@ -19,7 +19,7 @@ static class RefreshTests
             }
         });
 
-        test("hover: pointer departure and reentry allow another refresh", () =>
+        test("hover: pointer departure and reentry allow another popup session", () =>
         {
             var gate = new HoverRefreshGate();
             Check.True(gate.Enter());
@@ -65,22 +65,22 @@ static class RefreshTests
             Check.False(policy.CanRequest(Now));
         });
 
-        test("refresh: success schedules automatic polling exactly 30 seconds later", () =>
+        test("refresh: beginning an automatic read starts the 30 second cooldown immediately", () =>
         {
             var policy = new RefreshPolicy();
             Check.True(policy.TryBegin(Now, RefreshTrigger.Automatic));
-            var completed = Now.AddSeconds(3);
-            policy.Complete(ReadStatus.Ready, completed);
+            Check.Equal(Now.AddSeconds(30), policy.NextAutomaticRefresh);
+            policy.Complete(ReadStatus.Ready, Now.AddSeconds(3));
             Check.False(policy.InFlight);
-            Check.Equal(completed.AddSeconds(30), policy.NextAutomaticRefresh);
-            Check.False(policy.TryBegin(completed.AddSeconds(30).AddTicks(-1), RefreshTrigger.Automatic));
-            Check.True(policy.TryBegin(completed.AddSeconds(30), RefreshTrigger.Automatic));
+            Check.Equal(Now.AddSeconds(30), policy.NextAutomaticRefresh);
+            Check.False(policy.TryBegin(Now.AddSeconds(30).AddTicks(-1), RefreshTrigger.Automatic));
+            Check.True(policy.TryBegin(Now.AddSeconds(30), RefreshTrigger.Automatic));
         });
 
         foreach (var initiatingTrigger in Enum.GetValues<RefreshTrigger>())
         {
             var firstTrigger = initiatingTrigger;
-            test($"refresh: {firstTrigger} in flight coalesces click, hover, and automatic reads", () =>
+            test($"refresh: {firstTrigger} in flight coalesces manual and automatic reads", () =>
             {
                 var policy = new RefreshPolicy();
                 Check.True(policy.TryBegin(Now, firstTrigger));
@@ -94,76 +94,45 @@ static class RefreshTests
             });
         }
 
-        test("refresh: manual and hover attempts can bypass ordinary automatic delay", () =>
+        test("refresh: explicit manual read can advance and restart automatic polling", () =>
         {
-            foreach (var trigger in new[] { RefreshTrigger.Manual, RefreshTrigger.Hover })
-            {
-                var policy = new RefreshPolicy();
-                Check.True(policy.TryBegin(Now, RefreshTrigger.Automatic));
-                policy.Complete(ReadStatus.Unavailable, Now);
-                Check.False(policy.TryBegin(Now.AddSeconds(1), RefreshTrigger.Automatic));
-                Check.True(policy.CanRequest(Now.AddSeconds(1)));
-                Check.True(policy.TryBegin(Now.AddSeconds(1), trigger));
-            }
+            var policy = new RefreshPolicy();
+            Check.True(policy.TryBegin(Now, RefreshTrigger.Automatic));
+            policy.Complete(ReadStatus.Ready, Now.AddSeconds(2));
+            Check.True(policy.TryBegin(Now.AddSeconds(20), RefreshTrigger.Manual));
+            Check.Equal(Now.AddSeconds(50), policy.NextAutomaticRefresh);
+            Check.False(policy.TryBegin(Now.AddSeconds(22), RefreshTrigger.Manual));
+            Check.Equal(Now.AddSeconds(50), policy.NextAutomaticRefresh);
+            policy.Complete(ReadStatus.Timeout, Now.AddSeconds(23));
+            Check.False(policy.TryBegin(Now.AddSeconds(30), RefreshTrigger.Automatic));
+            Check.True(policy.TryBegin(Now.AddSeconds(50), RefreshTrigger.Automatic));
         });
 
-        test("refresh: consecutive ordinary failures back off 30, 60, 120, 240, 300 seconds", () =>
+        test("refresh: ordinary failures keep the 30 second cadence anchored to start", () =>
         {
             var policy = new RefreshPolicy();
             var now = Now;
-            foreach (var delay in new[] { 30, 60, 120, 240, 300 })
+            foreach (var status in new[] { ReadStatus.Unavailable, ReadStatus.Timeout, ReadStatus.ProtocolError, ReadStatus.CliMissing })
             {
                 Check.True(policy.TryBegin(now, RefreshTrigger.Automatic));
-                policy.Complete(ReadStatus.Unavailable, now);
-                Check.Equal(now.AddSeconds(delay), policy.NextAutomaticRefresh);
-                Check.False(policy.TryBegin(now.AddSeconds(delay).AddTicks(-1), RefreshTrigger.Automatic));
-                now = now.AddSeconds(delay);
+                policy.Complete(status, now.AddSeconds(4));
+                Check.Equal(now.AddSeconds(30), policy.NextAutomaticRefresh);
+                Check.False(policy.TryBegin(now.AddSeconds(30).AddTicks(-1), RefreshTrigger.Automatic));
+                now = now.AddSeconds(30);
             }
             Check.True(policy.TryBegin(now, RefreshTrigger.Automatic));
         });
 
-        test("refresh: repeated failure backoff stays capped at five minutes", () =>
-        {
-            var policy = new RefreshPolicy();
-            var now = Now;
-            for (var failure = 0; failure < 100; failure++)
-            {
-                Check.True(policy.TryBegin(now, RefreshTrigger.Automatic));
-                policy.Complete(ReadStatus.Timeout, now);
-                var delay = new[] { 30, 60, 120, 240, 300 }[Math.Min(failure, 4)];
-                Check.Equal(now.AddSeconds(delay), policy.NextAutomaticRefresh);
-                now = now.AddSeconds(delay);
-            }
-        });
-
-        test("refresh: different ordinary failure statuses share consecutive backoff", () =>
-        {
-            var policy = new RefreshPolicy();
-            var now = Now;
-            var statuses = new[] { ReadStatus.Timeout, ReadStatus.Unavailable, ReadStatus.ProtocolError, ReadStatus.CliMissing };
-            for (var i = 0; i < statuses.Length; i++)
-            {
-                Check.True(policy.TryBegin(now, RefreshTrigger.Automatic));
-                policy.Complete(statuses[i], now);
-                Check.Equal(now.AddSeconds(30 * (1 << i)), policy.NextAutomaticRefresh);
-                now = policy.NextAutomaticRefresh;
-            }
-        });
-
-        test("refresh: successful read resets ordinary failure streak", () =>
+        test("refresh: expiration of interval never overlaps a long query", () =>
         {
             var policy = new RefreshPolicy();
             Check.True(policy.TryBegin(Now, RefreshTrigger.Manual));
-            policy.Complete(ReadStatus.Timeout, Now);
-            Check.True(policy.TryBegin(Now.AddSeconds(1), RefreshTrigger.Manual));
-            policy.Complete(ReadStatus.Unavailable, Now.AddSeconds(1));
-            Check.Equal(Now.AddSeconds(61), policy.NextAutomaticRefresh);
-            Check.True(policy.TryBegin(Now.AddSeconds(2), RefreshTrigger.Hover));
-            policy.Complete(ReadStatus.Ready, Now.AddSeconds(2));
-            Check.Equal(Now.AddSeconds(32), policy.NextAutomaticRefresh);
-            Check.True(policy.TryBegin(Now.AddSeconds(32), RefreshTrigger.Automatic));
-            policy.Complete(ReadStatus.Timeout, Now.AddSeconds(32));
-            Check.Equal(Now.AddSeconds(62), policy.NextAutomaticRefresh);
+            foreach (var trigger in Enum.GetValues<RefreshTrigger>())
+                Check.False(policy.TryBegin(Now.AddSeconds(45), trigger));
+            Check.Equal(Now.AddSeconds(30), policy.NextAutomaticRefresh);
+            policy.Complete(ReadStatus.Timeout, Now.AddSeconds(45));
+            Check.True(policy.TryBegin(Now.AddSeconds(45), RefreshTrigger.Automatic));
+            Check.Equal(Now.AddSeconds(75), policy.NextAutomaticRefresh);
         });
 
         test("refresh: rate limit imposes a five-minute cooldown on every trigger", () =>
@@ -196,7 +165,7 @@ static class RefreshTests
                     Check.False(policy.TryBegin(Now.AddSeconds(second), trigger));
             Check.Equal<DateTimeOffset?>(Now.AddMinutes(5), policy.RateLimitCooldownUntil);
             Check.Equal(Now.AddMinutes(5), policy.NextAutomaticRefresh);
-            Check.True(policy.TryBegin(Now.AddMinutes(5), RefreshTrigger.Hover));
+            Check.True(policy.TryBegin(Now.AddMinutes(5), RefreshTrigger.Manual));
         });
 
         test("refresh: repeated rate-limit response restarts five-minute cooldown", () =>
@@ -207,7 +176,7 @@ static class RefreshTests
             Check.True(policy.TryBegin(Now.AddMinutes(5), RefreshTrigger.Manual));
             policy.Complete(ReadStatus.RateLimited, Now.AddMinutes(5).AddSeconds(2));
             Check.Equal<DateTimeOffset?>(Now.AddMinutes(10).AddSeconds(2), policy.RateLimitCooldownUntil);
-            Check.False(policy.TryBegin(Now.AddMinutes(10), RefreshTrigger.Hover));
+            Check.False(policy.TryBegin(Now.AddMinutes(10), RefreshTrigger.Manual));
             Check.True(policy.TryBegin(Now.AddMinutes(10).AddSeconds(2), RefreshTrigger.Automatic));
         });
 
@@ -228,18 +197,18 @@ static class RefreshTests
             Check.Equal(resumed.AddSeconds(60), policy.NextAutomaticRefresh);
         });
 
-        test("refresh: entry consumed during in-flight work waits for leave and reentry", () =>
+        test("refresh: hover popup entry does not alter the automatic deadline or start a read", () =>
         {
             var policy = new RefreshPolicy();
-            var gate = new HoverRefreshGate();
-            Check.True(policy.TryBegin(Now, RefreshTrigger.Manual));
-            Check.True(gate.Enter());
-            Check.False(policy.TryBegin(Now, RefreshTrigger.Hover));
-            policy.Complete(ReadStatus.Ready, Now.AddSeconds(1));
-            Check.False(gate.Enter());
-            gate.ObservePointer(false);
-            Check.True(gate.Enter());
-            Check.True(policy.TryBegin(Now.AddSeconds(2), RefreshTrigger.Hover));
+            var popup = new HoverRefreshGate();
+            Check.True(policy.TryBegin(Now, RefreshTrigger.Automatic));
+            policy.Complete(ReadStatus.Ready, Now.AddSeconds(2));
+            Check.True(popup.Enter());
+            popup.Leave();
+            Check.True(popup.Enter());
+            Check.False(policy.InFlight);
+            Check.Equal(Now.AddSeconds(30), policy.NextAutomaticRefresh);
+            Check.Equal("每 30 秒自动刷新", QuotaState.StatusText(ReadStatus.Ready));
         });
     }
 }
