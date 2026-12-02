@@ -11,6 +11,7 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Windows.Forms" />
+    <Compile Include="../../src/CodexQuota.Tray/TrayDocumentDialog.cs" Link="TrayDocumentDialog.cs" />
     <Compile Include="../../src/CodexQuota.Tray/TrayUpdatePopup.cs" Link="TrayUpdatePopup.cs" />
     <Compile Include="../../src/CodexQuota.Tray/HoverCardRenderer.cs" Link="HoverCardRenderer.cs" />
     <Compile Include="../../src/CodexQuota.Tray/NativeHoverTextPainter.cs" Link="NativeHoverTextPainter.cs" />

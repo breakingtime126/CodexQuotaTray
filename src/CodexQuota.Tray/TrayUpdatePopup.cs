@@ -161,33 +161,7 @@ internal sealed class TrayUpdatePopup : Form
 
     private void ShowDetails()
     {
-        using var dialog = new Form
-        {
-            Text = _title + " · 更新详情", StartPosition = FormStartPosition.CenterScreen,
-            Size = new(480, 330), MinimumSize = new(320, 230), ShowInTaskbar = true,
-            BackColor = Surface, ForeColor = Strong
-        };
-        using var normal = new Font("Microsoft YaHei UI", 10f);
-        using var bold = new Font(normal, FontStyle.Bold);
-        using var text = new RichTextBox
-        {
-            ReadOnly = true, DetectUrls = false, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
-            BackColor = Surface, ForeColor = Strong, Font = normal, AccessibleName = "更新详情"
-        };
-        using var panel = new Panel { Dock = DockStyle.Fill, Padding = new(18) };
-        using var dismiss = new Button { Text = "关闭", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 34 };
-        foreach (var note in _notes)
-        {
-            text.SelectionFont = bold;
-            text.AppendText(note.Heading + "\r\n");
-            text.SelectionFont = normal;
-            text.AppendText(note.Detail + "\r\n\r\n");
-        }
-        text.Select(0, 0);
-        panel.Controls.Add(text);
-        panel.Controls.Add(dismiss);
-        dialog.Controls.Add(panel);
-        dialog.CancelButton = dismiss;
+        using var dialog = new TrayDocumentDialog(_workArea, _title, _notes);
         dialog.ShowDialog();
     }
 

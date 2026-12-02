@@ -37,6 +37,25 @@ internal static class TrayMenuSmoke
                     "update card renders theme surface " + themeMode);
             Check(!shortCard.PaintCard(graphics), "short notes do not expose More " + themeMode);
         }
+        foreach (var themeMode in new[] { ThemePreference.Light, ThemePreference.Dark })
+        {
+            WindowsAppTheme.Select(themeMode);
+            const string raw = "自动使用重置卡：测试\r\nround=123 status=Ready";
+            var largeArea = new Rectangle(0, 0, 1600, 1000);
+            using var detail = new TrayDocumentDialog(largeArea, "已更新至 0.2.46.0", notes);
+            using var diagnosticDialog = new TrayDocumentDialog(largeArea, "0.2.46.0", raw);
+            detail.PrepareLayout(); diagnosticDialog.PrepareLayout();
+            Check(detail.Width >= 700 && detail.Height >= 490 && diagnosticDialog.Width > detail.Width &&
+                diagnosticDialog.Height > detail.Height && largeArea.Contains(diagnosticDialog.Bounds), "roomy document layouts " + themeMode);
+            Check(detail.Region is { } rounded && !rounded.IsVisible(0, 0) && rounded.IsVisible(detail.Width / 2, detail.Height / 2),
+                "document sheets have rounded corners " + themeMode);
+            Check(detail.Document.ReadOnly && detail.Document.Text.Contains("展示更多") && detail.CopyButton is null,
+                "update details preserve all notes " + themeMode);
+            Check(diagnosticDialog.Document.ReadOnly && diagnosticDialog.Document.Text.Replace("\r", "") == raw.Replace("\r", "") &&
+                diagnosticDialog.CopyButton?.Text == "复制全部", "diagnostics preserve exact content and clipboard affordance " + themeMode);
+            if (!SystemInformation.HighContrast)
+                Check((diagnosticDialog.Document.BackColor.R < 100) == (themeMode == ThemePreference.Dark), "document theme follows preference " + themeMode);
+        }
         WindowsAppTheme.Select(ThemePreference.System);
         using var root = new TrayContextMenuStrip { Renderer = new TrayMenuRenderer(), ShowItemToolTips = true };
         var settings = new ToolStripMenuItem("设置");

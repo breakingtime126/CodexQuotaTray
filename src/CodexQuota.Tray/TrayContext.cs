@@ -774,24 +774,7 @@ internal sealed class TrayContext : ApplicationContext
             "\r\n\r\n" + ResetFeedDiagnosticText.Format(resetSnapshot, _resetPresentation, DateTimeOffset.UtcNow) +
             "\r\n最近本地响应元数据：\r\n" + OutputMetadataDiagnostic.Format(_speedResult, _speedUnavailable) +
             "\r\n\r\n当前轮与最近完成轮分别显示；generation 和 round 标明归属。未记录阶段不推断为已执行。自动模式允许顺序尝试；手动选择不回退。仅含固定标签、数字版本、阶段耗时和错误码；不含账号、地址、路径、令牌或服务原文。";
-        using var dialog = new Form
-        {
-            Text = "Codex 连接诊断", StartPosition = FormStartPosition.CenterScreen,
-            Size = new Size(820, 620), MinimumSize = new Size(480, 320),
-            ShowInTaskbar = true
-        };
-        var content = new TextBox
-        {
-            Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
-            ScrollBars = ScrollBars.Vertical, WordWrap = true,
-            Text = text, Font = new Font("Microsoft YaHei UI", 9.5f)
-        };
-        var close = new Button { Text = "关闭", Dock = DockStyle.Bottom, Height = 36, DialogResult = DialogResult.OK };
-        dialog.Controls.Add(content);
-        dialog.Controls.Add(close);
-        dialog.AcceptButton = close;
-        dialog.CancelButton = close;
-        content.Select(0, 0);
+        using var dialog = new TrayDocumentDialog(UpdateWorkArea, version?.ToString() ?? "unknown", text);
         dialog.ShowDialog(_menu);
     }
 
