@@ -244,6 +244,9 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         _hoverSession.Reset();
         _hoverTimer.Stop();
     }
+    internal Rectangle UpdateWorkArea() => TryGetBounds(out var icon) ? Screen.FromRectangle(icon).WorkingArea
+        : (Screen.PrimaryScreen ?? Screen.FromHandle(Handle)).WorkingArea;
+
     private bool TryGetBounds(out Rectangle rectangle)
     {
         var identity = new NotifyIconIdentifier

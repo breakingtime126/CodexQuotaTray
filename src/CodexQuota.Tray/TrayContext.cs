@@ -79,6 +79,7 @@ internal sealed class TrayContext : ApplicationContext
     private bool _exiting;
     private readonly AutoUpdateController _updates;
     internal bool IsTrayReady => _tray.TryGetVisibilityIdentity(out _, out _);
+    internal Rectangle UpdateWorkArea => _tray.UpdateWorkArea();
 
     public TrayContext(string? cliPath)
     {
@@ -402,6 +403,7 @@ internal sealed class TrayContext : ApplicationContext
         // outlive this source selection, but never this read's ownership lifetime.
         var uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         var mutationSequence = _autoReset.MutationSequence;
+        var resetRound = request.Source == QuotaDataSource.Auto ? new AutoResetRound() : null;
         var attempts = new List<AutoSourceDiagnostic>();
         void Trace(AutoSourceDiagnostic diagnostic)
         {
@@ -430,8 +432,9 @@ internal sealed class TrayContext : ApplicationContext
                     diagnostic => Record(request, diagnostic), diagnostic => Record(request, diagnostic),
                     cleanupProgress: progress => uiContext.Post(_ => ObserveCleanup(request, progress), null),
                     // Once this round sends a mutation, all retry/fallback sessions are read-only.
-                    cleanupStop: _stop.Token, autoReset: _autoReset.MutationSequence == mutationSequence ? _autoReset : null).ReadAsync(token),
-                request.Token, Trace);
+                    cleanupStop: _stop.Token, autoReset: _autoReset.MutationSequence == mutationSequence ? _autoReset : null,
+                    resetRound: resetRound, resetTrace: _log.Record).ReadAsync(token),
+                request.Token, Trace, () => _autoReset.MutationSequence != mutationSequence);
             request.TryApply(() =>
             {
                 if (_exiting) return;
@@ -567,7 +570,7 @@ internal sealed class TrayContext : ApplicationContext
         if (_exiting) return;
         var enable = !_autoReset.Enabled;
         if (enable && MessageBox.Show(
-            "开启后，将在免费获得的重置卡到期前 1 分钟，按服务端当前资格自动尝试使用。\n" +
+            "开启后，将在免费获得的重置卡到期前 10 分钟，按服务端当前资格自动尝试使用。\n" +
             "不会购买付费额度或重置卡；离线、休眠、限流或资格不符时可能无法使用。\n是否开启？",
             "自动使用免费重置卡", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -645,7 +648,7 @@ internal sealed class TrayContext : ApplicationContext
             if (speedView != _speedView) { _speedView = speedView; _hoverState = null; }
         }
         _autoResetItem.Checked = _autoReset.Enabled;
-        _autoResetItem.ToolTipText = "在重置卡到期前 60 秒（1 分钟）自动尝试使用。\n" + AutoResetStatusText + "\n" + _autoResetPreference.Explanation +
+        _autoResetItem.ToolTipText = "在重置卡到期前 10 分钟自动尝试使用。\n" + AutoResetStatusText + "\n" + _autoResetPreference.Explanation +
             "\n仅自动尝试免费获得且即将到期的重置卡；最终资格由服务端决定，不购买付费额度。";
         _autoResetItem.AccessibleDescription = _autoResetItem.ToolTipText;
         var displayState = QuotaDisplayState();
@@ -764,7 +767,7 @@ internal sealed class TrayContext : ApplicationContext
         var text = $"CodexQuotaTray {version}\r\n" +
             $"设置状态：{_sourcePreference.Explanation}\r\n已保存来源：{_sourcePreference.PersistedSourceDescription}\r\n{_sourcePreference.ToSafeLogCode()}\r\n" +
             "主题设置：" + _themePreference.Explanation + "\r\n" + _themePreference.ToSafeLogCode() + "\r\n" +
-            "自动使用免费重置卡（到期前 60 秒）：" + AutoResetStatusText + "\r\n" + _autoResetPreference.Explanation + "\r\n" +
+            "自动使用免费重置卡（到期前 10 分钟）：" + AutoResetStatusText + "\r\n" + _autoResetPreference.Explanation + "\r\n" +
             _autoResetPreference.ToSafeLogCode() + "\r\n" +
             _visibilityDiagnostic + "\r\n" + _visibilityExplanation + "\r\n" +
             SourceReadDiagnosticText.Format(snapshot) +

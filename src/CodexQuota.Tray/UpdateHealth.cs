@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using CodexQuota.Core;
 
@@ -6,16 +8,41 @@ namespace CodexQuota.Tray;
 internal sealed class UpdateHealth : IDisposable
 {
     private readonly System.Windows.Forms.Timer? _timer;
+    private TrayUpdatePopup? _popup;
     internal UpdateHealth(TrayContext context, string? directory, string? nonce)
     {
+        // Constructed with a nonce only after Program has validated the signed update launch.
         if (directory is null || nonce is null) return;
+        var gate = new UpdateNotice();
+        var elapsed = new Stopwatch();
+        var version = typeof(UpdateHealth).Assembly.GetName().Version!;
         _timer = new System.Windows.Forms.Timer { Interval = 250 };
         _timer.Tick += (_, _) =>
         {
-            if (!context.IsTrayReady) return;
+            if (!elapsed.IsRunning)
+            {
+                if (!context.IsTrayReady) return;
+                try { UpdateTransaction.WriteNew(Path.Combine(directory, "healthy"), Encoding.UTF8.GetBytes(nonce)); }
+                catch { _timer.Stop(); return; /* Helper handles missing health and rolls back. */ }
+                elapsed.Start();
+                return;
+            }
+
+            if (elapsed.Elapsed >= UpdateNotice.ConfirmationWait) { _timer.Stop(); return; }
+            string status;
+            try { status = Encoding.UTF8.GetString(UpdateTransaction.ReadBounded(Path.Combine(directory, "status.txt"), 256)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+            if (!gate.TryTake(status, version, elapsed.Elapsed)) return;
             _timer.Stop();
-            try { UpdateTransaction.WriteNew(Path.Combine(directory, "healthy"), System.Text.Encoding.UTF8.GetBytes(nonce)); }
-            catch { /* Helper treats missing acknowledgement as failure and restores old version. */ }
+            try
+            {
+                using var resource = typeof(UpdateHealth).Assembly.GetManifestResourceStream("CodexQuotaTray.ReleaseNotes");
+                using var reader = resource is null ? null : new StreamReader(resource, Encoding.UTF8);
+                var notes = UpdateNotice.Parse(reader?.ReadToEnd());
+                _popup = new TrayUpdatePopup(version, notes, context.UpdateWorkArea);
+                _popup.ShowForUpdate();
+            }
+            catch { _popup?.Dispose(); _popup = null; /* Cosmetic failure never affects the installed release. */ }
         };
         _timer.Start();
     }
@@ -38,5 +65,5 @@ internal sealed class UpdateHealth : IDisposable
         }
         catch { return false; }
     }
-    public void Dispose() { _timer?.Stop(); _timer?.Dispose(); }
+    public void Dispose() { _timer?.Stop(); _timer?.Dispose(); _popup?.Dispose(); }
 }

@@ -12,7 +12,7 @@ public sealed record AutoResetPreferenceResult(bool Enabled, AutoResetPreference
     public bool IsWarning => Status is AutoResetPreferenceStatus.Invalid or AutoResetPreferenceStatus.ReadFailed or AutoResetPreferenceStatus.SaveFailed;
     public string Explanation => Status switch
     {
-        AutoResetPreferenceStatus.Default => "默认开启，在免费重置卡到期前 60 秒自动尝试使用；可在设置中关闭",
+        AutoResetPreferenceStatus.Default => "默认开启，在免费重置卡到期前 10 分钟自动尝试使用；可在设置中关闭",
         AutoResetPreferenceStatus.Loaded => "已读取自动使用重置卡设置",
         AutoResetPreferenceStatus.Saved => "自动使用重置卡设置已保存",
         AutoResetPreferenceStatus.Invalid => "设置无效，已安全关闭；可重新开启并保存",

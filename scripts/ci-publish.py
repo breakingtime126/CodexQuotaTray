@@ -36,6 +36,20 @@ def all_releases():
         result.extend(items)
         if len(items) < 100: return result
     raise RuntimeError('Release pagination limit reached')
+def notes_for(version):
+    rows = pathlib.Path(f'docs/release-notes/{version}.txt').read_text(encoding='utf-8').splitlines()
+    notes = []
+    for row in rows:
+        if not row.strip(): continue
+        pair = row.split('|')
+        if len(pair) != 2: raise RuntimeError('Invalid release note row')
+        heading, detail = (value.strip() for value in pair)
+        if not 0 < len(heading) <= 14 or not 0 < len(detail) <= 240 or any(ord(c) < 32 for c in heading + detail):
+            raise RuntimeError('Invalid release note text')
+        notes.append(f'- **{heading}：** {detail}')
+    if not 1 <= len(notes) <= 30: raise RuntimeError('Expected 1–30 release notes')
+    return '## 更新内容\n' + '\n'.join(notes) + '\n\n'
+
 def digest(data): return hashlib.sha256(data).hexdigest()
 def main():
     version, sha = os.environ['RELEASE_VERSION'], os.environ['SOURCE_SHA']
@@ -69,7 +83,7 @@ def main():
         if not resolved or resolved['sha'] != sha: raise RuntimeError('Draft target differs from tested source')
         if release['prerelease']: raise RuntimeError('Expected stable draft, not prerelease')
     else:
-        release = request(f'/repos/{REPO}/releases', 'POST', {'tag_name': tag, 'target_commitish': sha, 'name': f'CodexQuotaTray {version}', 'draft': True, 'prerelease': False, 'body': f'Built and core-tested by GitHub Actions from {sha}.\nWindows unelevated updater lifecycle smoke is not executed on the administrator hosted runner.'})
+        release = request(f'/repos/{REPO}/releases', 'POST', {'tag_name': tag, 'target_commitish': sha, 'name': f'CodexQuotaTray {version}', 'draft': True, 'prerelease': False, 'body': notes_for(version) + f'Built and core-tested by GitHub Actions from {sha}.\nWindows unelevated updater lifecycle smoke is not executed on the administrator hosted runner.'})
     rid = release['id']
     assets = release['assets']
     if any(a['name'] not in files for a in assets): raise RuntimeError('Draft contains unexpected assets; refusing changes')

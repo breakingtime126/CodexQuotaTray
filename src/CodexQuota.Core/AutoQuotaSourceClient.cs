@@ -5,7 +5,7 @@ namespace CodexQuota.Core;
 public enum AutoSourceStage
 {
     AttemptStarted, AttemptFailed, RetryScheduled, Selected, Exhausted, RateLimitCooldown, Cancelled,
-    CleanupUnconfirmed
+    CleanupUnconfirmed, ResetFallbackProbe, ResetFallbackFailed
 }
 
 /// <summary>Allowlisted policy evidence only, with no paths, server text or account information.</summary>
@@ -74,7 +74,7 @@ public sealed class AutoQuotaSourceClient
     /// </summary>
     public async Task<QuotaRead> ReadAsync(
         Func<QuotaDataSource, CancellationToken, Task<QuotaRead>> readSource,
-        CancellationToken token, Action<AutoSourceDiagnostic>? trace = null)
+        CancellationToken token, Action<AutoSourceDiagnostic>? trace = null, Func<bool>? resetAttempted = null)
     {
         if (readSource is null) throw new ArgumentNullException(nameof(readSource));
         if (Interlocked.CompareExchange(ref _reading, 1, 0) != 0)
@@ -108,16 +108,37 @@ public sealed class AutoQuotaSourceClient
                 winner is { } active ? new[] { active }.Concat(DiscoveryOrder.Where(source => source != active)).ToArray() :
                 DiscoveryOrder;
             var last = new QuotaRead(ReadStatus.Unavailable);
+            QuotaRead? display = null;
+            QuotaDataSource? displaySource = null;
+            QuotaRead FinishFallback(QuotaRead? verified)
+            {
+                token.ThrowIfCancellationRequested();
+                current = displaySource;
+                lock (_sync)
+                {
+                    token.ThrowIfCancellationRequested();
+                    _activeSource = _lastAttemptedSource = displaySource;
+                }
+                Publish(AutoSourceStage.Selected, ReadStatus.Ready);
+                return display! with
+                {
+                    ProbeNextResetSource = false,
+                    // Keep the original display source. Do not import another source's inventory
+                    // or show the original pre-mutation card as if it were still available.
+                    ResetCards = resetAttempted?.Invoke() == true || verified?.ResetMutationAttempted == true
+                        ? null : display!.ResetCards
+                };
+            }
             foreach (var source in sources)
             {
                 current = source;
                 ++order;
-                var maximumAttempts = SelectedSource == QuotaDataSource.Auto && source == winner ? 2 : 1;
+                var maximumAttempts = SelectedSource == QuotaDataSource.Auto && display is null && source == winner ? 2 : 1;
                 for (attempt = 1; attempt <= maximumAttempts; ++attempt)
                 {
                     token.ThrowIfCancellationRequested();
                     lock (_sync) _lastAttemptedSource = source;
-                    Publish(AutoSourceStage.AttemptStarted, ReadStatus.Connecting);
+                    Publish(display is null ? AutoSourceStage.AttemptStarted : AutoSourceStage.ResetFallbackProbe, ReadStatus.Connecting);
                     token.ThrowIfCancellationRequested();
                     var result = await readSource(source, token).ConfigureAwait(false);
                     // A backend that ignores cancellation must never promote a late result or
@@ -125,6 +146,17 @@ public sealed class AutoQuotaSourceClient
                     token.ThrowIfCancellationRequested();
                     if (IsQuotaSuccess(result))
                     {
+                        if (display is not null)
+                        {
+                            if (result.ProbeNextResetSource) break;
+                            return FinishFallback(result);
+                        }
+                        if (SelectedSource == QuotaDataSource.Auto && result.ProbeNextResetSource)
+                        {
+                            display = result;
+                            displaySource = source;
+                            break;
+                        }
                         lock (_sync)
                         {
                             token.ThrowIfCancellationRequested();
@@ -137,7 +169,7 @@ public sealed class AutoQuotaSourceClient
                     // A success-shaped response without usable quota is not an Auto winner.
                     last = result.Status is ReadStatus.Ready or ReadStatus.Connecting
                         ? result with { Status = ReadStatus.ProtocolError } : result;
-                    Publish(AutoSourceStage.AttemptFailed, last.Status);
+                    Publish(display is null ? AutoSourceStage.AttemptFailed : AutoSourceStage.ResetFallbackFailed, last.Status);
                     token.ThrowIfCancellationRequested();
                     if (last.Status == ReadStatus.RateLimited)
                     {
@@ -145,6 +177,8 @@ public sealed class AutoQuotaSourceClient
                         Publish(AutoSourceStage.RateLimitCooldown, last.Status);
                         return last;
                     }
+                    if (display is not null && resetAttempted?.Invoke() == true)
+                        return FinishFallback(null);
                     if (attempt >= maximumAttempts || !IsTransient(last.Status)) break;
                     Publish(AutoSourceStage.RetryScheduled, last.Status);
                     token.ThrowIfCancellationRequested();
@@ -152,6 +186,7 @@ public sealed class AutoQuotaSourceClient
                     token.ThrowIfCancellationRequested();
                 }
             }
+            if (display is not null) return FinishFallback(null);
             Publish(AutoSourceStage.Exhausted, last.Status);
             token.ThrowIfCancellationRequested();
             return last;

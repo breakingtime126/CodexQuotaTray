@@ -143,7 +143,7 @@ internal static class UpdateTransaction
                 Thread.Sleep(100);
             }
             if (!healthy) throw new IOException("New application did not confirm startup.");
-            TryStatus(requestPath, "更新成功 " + manifest.Version);
+            TryStatus(requestPath, UpdateNotice.SuccessStatus(manifest.Version));
         }
         catch (Exception error)
         {

@@ -1,7 +1,11 @@
 namespace CodexQuota.Core;
 
 public enum ReadStatus { Ready, Connecting, NotSignedIn, ApiKey, UnsupportedAccount, NoWeeklyWindow, CliMissing, Timeout, ProtocolError, Unavailable, RateLimited, NoQuotaWindow, CredentialsExpired, CredentialsUnavailable, AuthConfigurationUnsupported }
-public sealed record QuotaRead(ReadStatus Status, QuotaWindow? Quota = null, QuotaSelection? Selection = null, ResetCards? ResetCards = null);
+public sealed record QuotaRead(ReadStatus Status, QuotaWindow? Quota = null, QuotaSelection? Selection = null, ResetCards? ResetCards = null)
+{
+    internal bool ProbeNextResetSource { get; init; }
+    internal bool ResetMutationAttempted { get; init; }
+}
 
 public sealed record QuotaState(QuotaWindow? Quota, DateTimeOffset? LastSuccess, ReadStatus Status, QuotaSelection? Selection = null,
     ResetCards? ResetCards = null, DateTimeOffset? ResetCardsLastSuccess = null)

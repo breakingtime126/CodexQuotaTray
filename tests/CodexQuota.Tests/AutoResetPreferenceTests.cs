@@ -9,7 +9,7 @@ internal static class AutoResetPreferenceTests
             var path = Path.Combine(directory, "missing", "auto-reset.json");
             var result = new AutoResetPreferenceStore(path).Load();
             Check.True(result.Enabled);
-            Check.True(result.Explanation.Contains("60 秒"));
+            Check.True(result.Explanation.Contains("10 分钟"));
             Check.Equal(AutoResetPreferenceStatus.Default, result.Status);
             Check.False(Directory.Exists(Path.GetDirectoryName(path)));
         }));

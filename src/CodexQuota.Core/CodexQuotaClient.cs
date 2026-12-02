@@ -9,6 +9,8 @@ public sealed class CodexQuotaClient
 {
     private readonly QuotaDataSource _source;
     private readonly AutoResetCreditController? _autoReset;
+    private readonly AutoResetRound? _resetRound;
+    private readonly Action<AutoResetDiagnostic>? _resetTrace;
     private readonly Func<CancellationToken, SourceBackendDiscovery> _discover;
     private readonly Action<CliDiagnostic>? _diagnostic;
     private readonly Action<SourceBackendDiagnostic>? _trace;
@@ -24,9 +26,10 @@ public sealed class CodexQuotaClient
     public CodexQuotaClient(QuotaDataSource source, string? cliPath = null,
         Action<CliDiagnostic>? diagnostic = null, Action<SourceBackendDiagnostic>? trace = null,
         Action<BackendCleanupProgress>? cleanupProgress = null, CancellationToken cleanupStop = default,
-        AutoResetCreditController? autoReset = null)
+        AutoResetCreditController? autoReset = null, AutoResetRound? resetRound = null,
+        Action<AutoResetDiagnostic>? resetTrace = null)
         : this(source, token => CliLocator.Discover(source, cliPath, token), diagnostic, trace,
-            cleanupProgress: cleanupProgress, cleanupStop: cleanupStop, autoReset: autoReset) { }
+            cleanupProgress: cleanupProgress, cleanupStop: cleanupStop, autoReset: autoReset, resetRound: resetRound, resetTrace: resetTrace) { }
 
     internal CodexQuotaClient(Func<IEnumerable<CliCandidate>> candidates, Action<CliDiagnostic>? diagnostic = null,
         TimeSpan? sessionTimeout = null)
@@ -51,11 +54,14 @@ public sealed class CodexQuotaClient
         Action<CliDiagnostic>? diagnostic, Action<SourceBackendDiagnostic>? trace,
         TimeSpan? sessionTimeout = null, Func<ProcessStartInfo, IOwnedQuotaProcess>? processFactory = null,
         Action<BackendCleanupProgress>? cleanupProgress = null, CancellationToken cleanupStop = default,
-        BackendCleanupOptions? cleanupOptions = null, AutoResetCreditController? autoReset = null)
+        BackendCleanupOptions? cleanupOptions = null, AutoResetCreditController? autoReset = null,
+        AutoResetRound? resetRound = null, Action<AutoResetDiagnostic>? resetTrace = null)
     {
         CliLocator.ValidateSource(source);
         _source = source;
         _autoReset = autoReset;
+        _resetRound = resetRound;
+        _resetTrace = resetTrace;
         _discover = discover;
         _diagnostic = diagnostic;
         _trace = trace;
@@ -232,7 +238,8 @@ public sealed class CodexQuotaClient
                         Trace(SourceBackendStage.Initialize, SourceBackendOutcome.Succeeded, ReadStatus.Connecting);
                     stage = currentStage;
                     stageWatch.Restart();
-                }, _autoReset).ConfigureAwait(false);
+                }, _autoReset, _resetRound, (stage, attempt) =>
+                    _resetTrace?.Invoke(new(_source, version, stage, attempt))).ConfigureAwait(false);
             return Complete(result);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

@@ -16,6 +16,28 @@ internal static class TrayMenuSmoke
             if (!value) throw new InvalidDataException("FAIL " + name);
             count++; Console.WriteLine("PASS menu " + name);
         }
+        var notes = UpdateNotice.Parse("自动用卡|提前 10 分钟\n来源回退|核对后切换\n有限重试|失败后重试\n新气泡|展示更多");
+        var cardVersion = new Version(0, 2, 45, 0);
+        var workArea = new Rectangle(0, 0, 960, 680);
+        foreach (var themeMode in new[] { ThemePreference.Light, ThemePreference.Dark })
+        {
+            WindowsAppTheme.Select(themeMode);
+            using var card = new TrayUpdatePopup(cardVersion, notes, workArea);
+            using var shortCard = new TrayUpdatePopup(cardVersion, notes.Take(2).ToArray(), workArea);
+            card.PrepareLayout(); shortCard.PrepareLayout();
+            using var bitmap = new Bitmap(card.Width, card.Height);
+            using var graphics = Graphics.FromImage(bitmap);
+            Check(card.Size == shortCard.Size && workArea.Contains(card.Bounds), "update card fixed geometry " + themeMode);
+            Check(card.Region is { } rounded && !rounded.IsVisible(0, 0) && rounded.IsVisible(card.Width / 2, card.Height / 2),
+                "update card clipped rounded corners " + themeMode);
+            Check(card.PaintCard(graphics), "overflow exposes More " + themeMode);
+            graphics.Flush();
+            if (!SystemInformation.HighContrast)
+                Check((bitmap.GetPixel(bitmap.Width / 2, 8).R < 100) == (themeMode == ThemePreference.Dark),
+                    "update card renders theme surface " + themeMode);
+            Check(!shortCard.PaintCard(graphics), "short notes do not expose More " + themeMode);
+        }
+        WindowsAppTheme.Select(ThemePreference.System);
         using var root = new TrayContextMenuStrip { Renderer = new TrayMenuRenderer(), ShowItemToolTips = true };
         var settings = new ToolStripMenuItem("设置");
         var help = new ToolStripMenuItem("帮助与诊断");

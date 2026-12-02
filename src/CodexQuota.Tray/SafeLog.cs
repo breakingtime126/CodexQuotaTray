@@ -12,6 +12,7 @@ internal sealed class SafeLog
     public void Record(SourceReadRoundDiagnostic diagnostic) => RecordCode(diagnostic.ToSafeLogCode());
     public void Record(SourcePreferenceResult result) => RecordCode(result.ToSafeLogCode());
     public void RecordCleanupUnconfirmed() => RecordCode("BackendCleanupUnconfirmed");
+    public void Record(AutoResetDiagnostic diagnostic) => RecordCode(diagnostic.FormatSafe());
     public void Record(ReadStatus status) => RecordCode(status.ToString());
     public void Record(TrayDiagnostic status) => RecordCode(status.ToString());
     private void RecordCode(string code)

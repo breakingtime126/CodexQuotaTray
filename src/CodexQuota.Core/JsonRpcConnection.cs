@@ -62,7 +62,7 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         _pump = PumpAsync();
     }
 
-    public async Task<JsonElement> RequestAsync(string method, object? parameters, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<JsonElement> RequestAsync(string method, object? parameters, TimeSpan timeout, CancellationToken cancellationToken, Action? written = null)
     {
         if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(JsonRpcConnection));
         if (_terminalError is { } terminal) throw new IOException("Codex app-server connection closed.", terminal);
@@ -81,6 +81,7 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         try
         {
             await SendAsync(new { id, method, @params = parameters }, linked.Token).ConfigureAwait(false);
+            try { written?.Invoke(); } catch (Exception) { /* Diagnostics are optional. */ }
             return await completion.Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

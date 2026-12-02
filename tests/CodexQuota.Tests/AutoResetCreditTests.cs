@@ -21,12 +21,12 @@ static class AutoResetCreditTests
             Check.Null(h.Controller.NextDue(ResetCards.Parse(h.Snapshot), h.Now));
         });
 
-        foreach (var seconds in new[] { -61.0, -60.001, -60, -59.999, -1, -0.001, 0, 0.001, 1, 600 })
+        foreach (var seconds in new[] { -601.0, -600.001, -600, -599.999, -60, -1, -0.001, 0, 0.001, 1, 600 })
             asyncTest($"auto reset: precise expiry window at {seconds} seconds", async () =>
             {
                 using var h = new Harness { Now = Expiry.AddSeconds(seconds) };
                 await h.Run();
-                var expected = seconds >= -60 && seconds < 0 ? 1 : 0;
+                var expected = seconds >= -600 && seconds < 0 ? 1 : 0;
                 Check.Equal(expected, h.Mutations.Count);
                 Check.Equal(expected * 3, h.Calls.Count);
             });
@@ -35,9 +35,9 @@ static class AutoResetCreditTests
         {
             using var h = new Harness();
             var cards = ResetCards.Parse(h.Snapshot);
-            var now = Expiry.AddMinutes(-2).ToOffset(TimeSpan.FromHours(9));
-            Check.Equal(Expiry.AddSeconds(-60), h.Controller.NextDue(cards, now));
-            Check.Null(h.Controller.NextDue(cards, Expiry.AddSeconds(-60)));
+            var now = Expiry.AddMinutes(-12).ToOffset(TimeSpan.FromHours(9));
+            Check.Equal(Expiry.AddSeconds(-600), h.Controller.NextDue(cards, now));
+            Check.Null(h.Controller.NextDue(cards, Expiry.AddSeconds(-600)));
             Check.Null(h.Controller.NextDue(cards, Expiry.AddSeconds(-1)));
             Check.Null(h.Controller.NextDue(cards, Expiry.AddSeconds(1)));
             h.Controller.Enabled = false;
@@ -55,7 +55,7 @@ static class AutoResetCreditTests
                 Check.Equal(resumeSeconds < 0 ? 1 : 0, h.Mutations.Count);
             });
 
-        foreach (var jumpSeconds in new[] { -120, 0, 1 })
+        foreach (var jumpSeconds in new[] { -601, 0, 1 })
             asyncTest($"auto reset: revalidation clock jump to {jumpSeconds} seconds prevents stale send", async () =>
             {
                 using var h = new Harness();
@@ -181,22 +181,39 @@ static class AutoResetCreditTests
                 Check.Equal(outcome, h.Store.Read(AutoResetCreditStore.Identity("account", "credit"))!.State);
             });
 
-        asyncTest("auto reset: timeout retries same durable key after 10 seconds, at most twice across restarts", async () =>
+        asyncTest("auto reset: timeout retries same durable key after 30 then 60 seconds, at most three across restarts", async () =>
         {
             using var h = new Harness();
             h.OnConsume = (_, _) => throw new TimeoutException();
             await h.Run();
             var saved = h.Store.Read(AutoResetCreditStore.Identity("account", "credit"))!;
             Check.Equal("pending", saved.State); Check.Equal(1, saved.Sends);
-            h.Restart(); h.Now = h.Now.AddSeconds(9); await h.Run();
+            h.Restart(); h.Now = h.Now.AddSeconds(29); await h.Run();
             Check.Equal(1, h.Mutations.Count);
             h.Now = h.Now.AddSeconds(1); await h.Run();
             Check.Equal(2, h.Mutations.Count);
             Check.Equal(saved.Key, h.Mutations[1].GetProperty("idempotencyKey").GetString());
-            h.Restart(); h.Now = h.Now.AddSeconds(10); await h.Run();
+            h.Restart(); h.Now = h.Now.AddSeconds(59); await h.Run();
             Check.Equal(2, h.Mutations.Count);
-            Check.Equal(2, h.Store.Read(AutoResetCreditStore.Identity("account", "credit"))!.Sends);
-            Check.Equal(4, h.Calls.Count(method => method == Read));
+            h.Now = h.Now.AddSeconds(1); await h.Run();
+            Check.Equal(3, h.Mutations.Count);
+            Check.Equal(saved.Key, h.Mutations[2].GetProperty("idempotencyKey").GetString());
+            h.Restart(); h.Now = h.Now.AddSeconds(60); await h.Run();
+            Check.Equal(3, h.Mutations.Count);
+            Check.Equal(3, h.Store.Read(AutoResetCreditStore.Identity("account", "credit"))!.Sends);
+            Check.Equal(6, h.Calls.Count(method => method == Read));
+        });
+
+        asyncTest("auto reset: temporary preflight failure preserves quota then waits 30 and 60 seconds", async () =>
+        {
+            using var h = new Harness();
+            h.OnRead = n => n <= 2 ? throw new TimeoutException() : Task.FromResult(h.Snapshot);
+            Check.Equal(h.Snapshot.GetRawText(), (await h.Run()).GetRawText());
+            Check.Equal(0, h.Mutations.Count);
+            h.Now = h.Now.AddSeconds(29); await h.Run(); Check.Equal(1, h.Calls.Count);
+            h.Now = h.Now.AddSeconds(1); await h.Run(); Check.Equal(2, h.Calls.Count);
+            h.Now = h.Now.AddSeconds(59); await h.Run(); Check.Equal(2, h.Calls.Count);
+            h.Now = h.Now.AddSeconds(1); await h.Run(); Check.Equal(1, h.Mutations.Count);
         });
 
         asyncTest("auto reset: clock moving backward cannot accelerate pending retry", async () =>
@@ -211,7 +228,7 @@ static class AutoResetCreditTests
         {
             using var h = new Harness();
             h.OnConsume = (_, _) => Task.FromResult(Json("{\"outcome\":\"newUnknownOutcome\"}"));
-            await h.Run(); h.Now = h.Now.AddSeconds(10); await h.Run();
+            await h.Run(); h.Now = h.Now.AddSeconds(30); await h.Run();
             Check.Equal(2, h.Mutations.Count);
             Check.Equal(h.Mutations[0].GetProperty("idempotencyKey").GetString(), h.Mutations[1].GetProperty("idempotencyKey").GetString());
             Check.Equal(4, h.Calls.Count(method => method == Read));
@@ -246,13 +263,13 @@ static class AutoResetCreditTests
             Check.Equal(1, h.Mutations.Count);
         });
 
-        asyncTest("auto reset: retry delay is ten real seconds even at fractional initial timestamp", async () =>
+        asyncTest("auto reset: retry delay is thirty real seconds even at fractional initial timestamp", async () =>
         {
             using var h = new Harness { Now = Expiry.AddSeconds(-59.001) };
             h.OnConsume = (_, _) => throw new TimeoutException();
-            await h.Run(); h.Now = Expiry.AddSeconds(-50); await h.Run();
+            await h.Run(); h.Now = Expiry.AddSeconds(-30); await h.Run();
             Check.Equal(1, h.Mutations.Count);
-            h.Now = Expiry.AddSeconds(-49.001); await h.Run();
+            h.Now = Expiry.AddSeconds(-29.001); await h.Run();
             Check.Equal(2, h.Mutations.Count);
         });
 
@@ -309,7 +326,7 @@ static class AutoResetCreditTests
                 h.OnConsume = (_, _) => throw new RpcException(code);
                 await h.Run(); h.Now = h.Now.AddSeconds(10); await h.Run();
                 Check.Equal(1, h.Mutations.Count);
-                Check.Null(h.Controller.NextDue(ResetCards.Parse(h.Snapshot), Expiry.AddMinutes(-2)));
+                Check.Null(h.Controller.NextDue(ResetCards.Parse(h.Snapshot), Expiry.AddMinutes(-12)));
                 h.Restart(); await h.Run();
                 Check.Equal(1, h.Mutations.Count);
                 Check.Equal(2, h.Calls.Count(method => method == Read));
@@ -455,7 +472,7 @@ static class AutoResetCreditTests
             new ResetCreditAttempt(2, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.AddMinutes(-1).ToUnixTimeSeconds(), 1, "pending"),
             new ResetCreditAttempt(1, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.ToUnixTimeSeconds(), 1, "pending"),
             new ResetCreditAttempt(1, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.AddMinutes(-1).ToUnixTimeSeconds(), 0, "pending"),
-            new ResetCreditAttempt(1, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.AddMinutes(-1).ToUnixTimeSeconds(), 3, "pending"),
+            new ResetCreditAttempt(1, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.AddMinutes(-1).ToUnixTimeSeconds(), 4, "pending"),
             new ResetCreditAttempt(1, Guid.NewGuid().ToString("D"), Expiry.ToUnixTimeSeconds(), Expiry.AddMinutes(-1).ToUnixTimeSeconds(), 1, "unknown")
         })
             asyncTest("auto reset: invalid durable record fails closed: " + JsonSerializer.Serialize(record), async () =>
@@ -488,14 +505,14 @@ static class AutoResetCreditTests
                 await h.Run(); Check.Equal(0, h.Calls.Count);
             });
 
-        asyncTest("auto reset: legacy second-only pending record waits a conservative full ten seconds", async () =>
+        asyncTest("auto reset: legacy second-only pending record waits a conservative full thirty seconds", async () =>
         {
             using var h = new Harness();
             var key = Guid.NewGuid().ToString("D"); var initial = h.Now;
             using (h.Store.Acquire()) h.Store.Save(AutoResetCreditStore.Identity("account", "credit"),
                 new ResetCreditAttempt(1, key, Expiry.ToUnixTimeSeconds(), initial.ToUnixTimeSeconds(), 1, "pending"));
-            h.Now = initial.AddSeconds(10); await h.Run(); Check.Equal(0, h.Mutations.Count);
-            h.Now = initial.AddSeconds(11); await h.Run(); Check.Equal(1, h.Mutations.Count);
+            h.Now = initial.AddSeconds(30); await h.Run(); Check.Equal(0, h.Mutations.Count);
+            h.Now = initial.AddSeconds(31); await h.Run(); Check.Equal(1, h.Mutations.Count);
             Check.Equal(key, h.Mutations.Single().GetProperty("idempotencyKey").GetString());
         });
 
@@ -518,7 +535,7 @@ static class AutoResetCreditTests
         internal readonly string Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "codex-quota-auto-reset-tests-" + Guid.NewGuid().ToString("N"));
         internal AutoResetCreditStore Store;
         internal AutoResetCreditController Controller;
-        internal DateTimeOffset Now = Expiry.AddSeconds(-60);
+        internal DateTimeOffset Now = Expiry.AddSeconds(-600);
         internal JsonElement Snapshot = AutoResetCreditTests.Snapshot();
         internal readonly List<string> Calls = new();
         internal readonly List<JsonElement> Mutations = new();

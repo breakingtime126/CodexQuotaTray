@@ -36,7 +36,7 @@ internal sealed class AutoResetCreditStore
             if (file.Length > 4096) throw new InvalidDataException("Invalid reset attempt.");
             var attempt = JsonSerializer.Deserialize<ResetCreditAttempt>(file);
             if (attempt is null || attempt.Version != 1 || !Guid.TryParseExact(attempt.Key, "D", out _) ||
-                attempt.Sends is < 1 or > 2 || attempt.ExpiresAt <= attempt.LastAttempt ||
+                attempt.Sends is < 1 or > AutoResetCreditController.MaximumSends || attempt.ExpiresAt <= attempt.LastAttempt ||
                 (attempt.LastAttemptMilliseconds != 0 && attempt.LastAttemptMilliseconds / 1000 != attempt.LastAttempt) ||
                 (attempt.RetryNotBeforeMilliseconds != 0 && attempt.RetryNotBeforeMilliseconds < attempt.LastAttemptMilliseconds) ||
                 attempt.State is not ("pending" or "reset" or "alreadyRedeemed" or "nothingToReset" or "noCredit" or "unsupported"))

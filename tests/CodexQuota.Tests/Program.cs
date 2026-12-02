@@ -19,6 +19,7 @@ AutoResetPreferenceTests.Register(Test);
 AutoResetWakeScheduleTests.Register(Test);
 AutoResetSourceIntegrationTests.Register(AsyncTest);
 UpdateCheckScheduleTests.Register(Test);
+UpdateNoticeTests.Register(Test);
 UpdateManifestTests.Register(Test);
 UpdateDownloadTests.Register(Test, AsyncTest);
 

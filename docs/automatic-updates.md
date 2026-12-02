@@ -18,6 +18,8 @@ The application never executes an unsigned/hash-mismatched update. The transport
 
 Automatic installation is disabled while the process is elevated; run it normally. Read-only directories, file locks, missing runtime/transport, network failures and invalid feeds keep the current version. Update failures are exposed in the check-update menu tooltip; manual checks show the reason. Unknown files and reparse points are never swept during cache cleanup. Rollback copies are limited by safe cleanup on subsequent checks; currently locked files can remain until a later check.
 
+After a confirmed update restart, the tray shows a nonactivating card once for ten seconds. It follows the tray's light/dark theme, previews up to three changes, and offers 「更多」 if any text or items are omitted. Normal launches and rollbacks do not trigger the card. Release notes are embedded in the signed executable, not added to the fixed manifest schema. Each version supplies `docs/release-notes/<FileVersion>.txt` with one `heading|detail` per line, used by both the card and the public release.
+
 The rollback handshake confirms process/tray startup, not correctness of every feature. Release testing remains necessary. Existing versions without the updater cannot acquire this feature automatically.
 
 ## Windows verification
