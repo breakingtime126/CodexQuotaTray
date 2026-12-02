@@ -13,11 +13,11 @@ internal static class UpdateNoticeTests
             Check.True(gate.TryTake(UpdateNotice.SuccessStatus(version), version, TimeSpan.FromSeconds(1)));
             Check.False(gate.TryTake(UpdateNotice.SuccessStatus(version), version, TimeSpan.FromSeconds(2)));
         });
-        test("update popup: confirmation is bounded and automatic dismissal is ten seconds", () =>
+        test("update popup: confirmation is bounded and automatic dismissal is twenty seconds", () =>
         {
             var version = new Version(0, 2, 45, 0);
             Check.False(new UpdateNotice().TryTake(UpdateNotice.SuccessStatus(version), version, UpdateNotice.ConfirmationWait));
-            Check.Equal(TimeSpan.FromSeconds(10), UpdateNotice.Duration);
+            Check.Equal(TimeSpan.FromSeconds(20), UpdateNotice.Duration);
         });
         test("update popup: structured three-line preview retains complete notes and determines More", () =>
         {

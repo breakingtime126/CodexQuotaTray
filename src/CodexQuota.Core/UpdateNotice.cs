@@ -5,7 +5,7 @@ public sealed record UpdateNote(string Heading, string Detail);
 /// <summary>Optional UI hint; it does not participate in the updater rollback handshake.</summary>
 public sealed class UpdateNotice
 {
-    public static readonly TimeSpan Duration = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan Duration = TimeSpan.FromSeconds(20);
     public static readonly TimeSpan ConfirmationWait = TimeSpan.FromSeconds(8);
     public const int PreviewLimit = 3;
     private bool _shown;
