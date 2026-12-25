@@ -43,6 +43,146 @@ internal static class AntigravityInstallTests
 
     public static void Register(Action<string, Action> test, Action<string, Func<Task>> asyncTest)
     {
+        test("AGY curl: fixed HTTPS-only native arguments and strict response size", () =>
+        {
+            var args = AntigravityCurlTransport.BuildArguments(new(new Uri(DownloadUrl), "C:\\Temp path\\part", 100000, Offset: 1000, Total: 100000));
+            Check.True(args.StartsWith("\"-q\"", StringComparison.Ordinal));
+            Check.True(args.Contains("\"--continue-at\" \"1000\"") && args.Contains("\"--proto\" \"=https\""));
+            Check.True(!args.Contains("--insecure") && !args.Contains("--location") && !args.Contains("--proxy"));
+            var head = AntigravityCurlTransport.BuildArguments(new(new Uri(DownloadUrl), "header", 32768, Head: true));
+            Check.True(head.Contains("--head") && !head.Contains("--max-filesize"));
+            Check.Equal(100000L, AntigravityCurlTransport.ParseLength("HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\nHTTP/2 200 OK\r\nContent-Length: 100000\r\n\r\n"));
+            foreach (var bad in new[] { "HTTP/2 200\nContent-Length: 0", "HTTP/2 200\nContent-Length: 100000\nContent-Length: 100001", "HTTP/2 200\nContent-Length: 9999999999", "Content-Length: 100000" })
+            {
+                var rejected = false;
+                try { _ = AntigravityCurlTransport.ParseLength(bad); } catch (AntigravityInstallException) { rejected = true; }
+                Check.True(rejected, bad);
+            }
+            Check.True(!new AntigravityCurlResult(22, 403).Retryable);
+            Check.True(!new AntigravityCurlResult(22, 429).Retryable);
+            Check.True(!new AntigravityCurlResult(7, 0).Retryable);
+            Check.True(new AntigravityCurlResult(18, 200).Retryable);
+        });
+        asyncTest("AGY curl: interrupted native download resumes without restarting and complete verified file is installed", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agy-curl-fixture-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var offsets = new List<long>();
+                var transport = new AntigravityCurlTransport(async (request, ct) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (request.Uri.AbsolutePath.EndsWith(".json", StringComparison.Ordinal))
+                    {
+                        File.WriteAllText(request.Output, Manifest());
+                        return new(0, 200);
+                    }
+                    if (request.Head)
+                    {
+                        File.WriteAllText(request.Output, "HTTP/2 200 OK\r\nContent-Length: " + Payload.Length + "\r\n\r\n");
+                        return new(0, 200);
+                    }
+                    offsets.Add(request.Offset);
+                    using var stream = new FileStream(request.Output, request.Offset == 0 ? FileMode.Create : FileMode.Append);
+                    var count = request.Offset == 0 ? 35000 : Payload.Length - (int)request.Offset;
+                    await stream.WriteAsync(Payload, (int)request.Offset, count, ct);
+                    return request.Offset == 0 ? new(18, 200) : new(0, 206);
+                }, (_, _) => Task.CompletedTask);
+                var progress = new Recorder();
+                var result = await AntigravityCliInstaller.InstallCoreAsync(root, "AMD64",
+                    transport.ReadManifestAsync, transport.DownloadAsync, () => new(true, null, true),
+                    (binary, _) => { Check.True(File.ReadAllBytes(binary).SequenceEqual(Payload)); return Task.FromResult(true); },
+                    progress, CancellationToken.None);
+                Check.Equal(AntigravityInstallStage.Complete, result.Stage);
+                Check.True(offsets.SequenceEqual(new long[] { 0, 35000 }));
+                Check.True(progress.Events.Any(p => p.Stage == AntigravityInstallStage.Downloading && p.Received == 35000));
+                Check.True(progress.Events.Any(p => p.Stage == AntigravityInstallStage.Verifying));
+                Check.Equal(1, Directory.GetFiles(Path.GetDirectoryName(result.CliPath!)!).Length);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        });
+        asyncTest("AGY curl: HTTP denial is not retried or installed; numeric diagnostic survives", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agy-curl-denial-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var attempts = 0;
+                var transport = new AntigravityCurlTransport((request, _) =>
+                {
+                    if (request.Uri.AbsolutePath.EndsWith(".json", StringComparison.Ordinal))
+                    { File.WriteAllText(request.Output, Manifest()); return Task.FromResult(new AntigravityCurlResult(0, 200)); }
+                    if (request.Head)
+                    { File.WriteAllText(request.Output, "HTTP/2 200\nContent-Length: " + Payload.Length); return Task.FromResult(new AntigravityCurlResult(0, 200)); }
+                    attempts++;
+                    return Task.FromResult(new AntigravityCurlResult(22, 403));
+                }, (_, _) => throw new Exception("Policy denial must not retry."));
+                var result = await AntigravityCliInstaller.InstallCoreAsync(root, "AMD64",
+                    transport.ReadManifestAsync, transport.DownloadAsync, () => new(true, null, true),
+                    (_, _) => throw new Exception("Must not configure"), new Recorder(), CancellationToken.None);
+                Check.Equal(1, attempts);
+                Check.Equal(AntigravityInstallFailure.Http, result.Failure);
+                Check.Equal<int?>(22, result.CurlExit);
+                Check.Equal<int?>(403, result.HttpStatus);
+                Check.Null(result.CliPath);
+                Check.Equal(0, Directory.GetFiles(Path.Combine(root, "agy", "bin")).Length);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        });
+        asyncTest("AGY curl: damaged resumed bytes fail SHA512; no executable survives", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agy-curl-damaged-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var transport = new AntigravityCurlTransport((request, _) =>
+                {
+                    if (request.Uri.AbsolutePath.EndsWith(".json", StringComparison.Ordinal))
+                        File.WriteAllText(request.Output, Manifest());
+                    else if (request.Head)
+                        File.WriteAllText(request.Output, "HTTP/2 200\nContent-Length: " + Payload.Length);
+                    else File.WriteAllBytes(request.Output, new byte[Payload.Length]);
+                    return Task.FromResult(new AntigravityCurlResult(0, 200));
+                }, (_, _) => Task.CompletedTask);
+                var result = await AntigravityCliInstaller.InstallCoreAsync(root, "AMD64",
+                    transport.ReadManifestAsync, transport.DownloadAsync, () => new(true, null, true),
+                    (_, _) => throw new Exception("Must not configure"), new Recorder(), CancellationToken.None);
+                Check.Equal(AntigravityInstallFailure.Checksum, result.Failure);
+                Check.Null(result.CliPath);
+                Check.Equal(0, Directory.GetFiles(Path.Combine(root, "agy", "bin")).Length);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        });
+        asyncTest("AGY curl: app shutdown cancels transfer and removes owned partial file", async () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), "agy-curl-cancel-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using var stop = new CancellationTokenSource();
+                var transport = new AntigravityCurlTransport((request, ct) =>
+                {
+                    if (request.Uri.AbsolutePath.EndsWith(".json", StringComparison.Ordinal))
+                        File.WriteAllText(request.Output, Manifest());
+                    else if (request.Head)
+                        File.WriteAllText(request.Output, "HTTP/2 200\nContent-Length: " + Payload.Length);
+                    else
+                    {
+                        File.WriteAllBytes(request.Output, new byte[123]);
+                        stop.Cancel(); ct.ThrowIfCancellationRequested();
+                    }
+                    return Task.FromResult(new AntigravityCurlResult(0, 200));
+                }, (_, _) => Task.CompletedTask);
+                var cancelled = false;
+                try
+                {
+                    await AntigravityCliInstaller.InstallCoreAsync(root, "AMD64",
+                        transport.ReadManifestAsync, transport.DownloadAsync, () => new(true, null, true),
+                        (_, _) => throw new Exception("Must not configure"), new Recorder(), stop.Token);
+                }
+                catch (OperationCanceledException) { cancelled = true; }
+                Check.True(cancelled);
+                Check.Equal(0, Directory.GetFiles(Path.Combine(root, "agy", "bin")).Length);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        });
         test("AGY installer: exact Google HTTPS manifest, platform and checksum", () =>
         {
             Check.Equal(DownloadUrl, AntigravityCliManifest.Parse(Manifest(), "AMD64").Uri.AbsoluteUri);

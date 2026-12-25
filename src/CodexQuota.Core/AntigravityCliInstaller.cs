@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace CodexQuota.Core;
 
 public enum AntigravityInstallStage { Preparing, Downloading, Verifying, Installing, Failed, SetupFailed, Complete }
-public sealed record AntigravityInstallProgress(AntigravityInstallStage Stage, long Received = 0, long? Total = null)
+public sealed record AntigravityInstallProgress(AntigravityInstallStage Stage, long Received = 0, long? Total = null, AntigravityInstallFailure Failure = AntigravityInstallFailure.None)
 {
     public int? Percent => Total is > 0 ? (int?)Math.Min(99, Received * 100 / Total.Value) : null;
     public string Message => Stage switch
@@ -18,7 +18,15 @@ public sealed record AntigravityInstallProgress(AntigravityInstallStage Stage, l
         AntigravityInstallStage.Verifying => "下载完成，正在校验文件…",
         AntigravityInstallStage.Installing => "正在安装官方 CLI…",
         AntigravityInstallStage.SetupFailed => "CLI 已下载，终端环境配置失败",
-        AntigravityInstallStage.Failed => "CLI 下载失败，稍后自动重试",
+        AntigravityInstallStage.Failed => Failure switch
+        {
+            AntigravityInstallFailure.CurlUnavailable => "系统缺少 curl，无法自动下载 CLI",
+            AntigravityInstallFailure.DiskSpace => "磁盘空间不足，稍后自动重试",
+            AntigravityInstallFailure.Checksum => "CLI 校验失败，稍后自动重试",
+            AntigravityInstallFailure.Http => "官方服务器请求失败，稍后重试",
+            AntigravityInstallFailure.Network or AntigravityInstallFailure.Timeout => "CLI 网络下载失败，稍后重试",
+            _ => "CLI 下载失败，稍后自动重试"
+        },
         _ => ""
     };
     public string Detail => Stage == AntigravityInstallStage.Downloading
@@ -26,7 +34,8 @@ public sealed record AntigravityInstallProgress(AntigravityInstallStage Stage, l
     private static string FormatSize(long bytes) => (bytes / 1048576d).ToString("0.0", CultureInfo.InvariantCulture) + " MiB";
 }
 
-public sealed record AntigravityInstallResult(AntigravityInstallStage Stage, string? CliPath = null);
+public sealed record AntigravityInstallResult(AntigravityInstallStage Stage, string? CliPath = null,
+    AntigravityInstallFailure Failure = AntigravityInstallFailure.None, int? CurlExit = null, int? HttpStatus = null);
 
 internal sealed record AntigravityCliManifest(Uri Uri, string Sha512)
 {
@@ -65,19 +74,30 @@ public static class AntigravityCliInstaller
         {
             var architecture = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITEW6432") ??
                 Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ?? "";
-            using var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
-            using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            var curl = new AntigravityCurlTransport();
             return await InstallCoreAsync(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), architecture,
-                client, AntigravityLocator.Discover, ConfigureAsync, progress, token).ConfigureAwait(false);
+                curl.ReadManifestAsync, curl.DownloadAsync, AntigravityLocator.Discover, ConfigureAsync, progress, token).ConfigureAwait(false);
         }, CancellationToken.None);
 
-    internal static async Task<AntigravityInstallResult> InstallCoreAsync(string local, string architecture, HttpClient http,
+    internal static Task<AntigravityInstallResult> InstallCoreAsync(string local, string architecture, HttpClient http,
+        Func<AntigravityInstallation> discover, Func<string, CancellationToken, Task<bool>> configure,
+        IProgress<AntigravityInstallProgress> progress, CancellationToken token) =>
+        InstallCoreAsync(local, architecture,
+            (uri, _, ct) => ReadManifestAsync(http, uri, ct),
+            (manifest, staged, p, ct) => DownloadWithHttpAsync(http, manifest, staged, p, ct),
+            discover, configure, progress, token);
+
+    internal static async Task<AntigravityInstallResult> InstallCoreAsync(string local, string architecture,
+        Func<Uri, string, CancellationToken, Task<string>> readManifest,
+        Func<AntigravityCliManifest, string, IProgress<AntigravityInstallProgress>, CancellationToken, Task> download,
         Func<AntigravityInstallation> discover, Func<string, CancellationToken, Task<bool>> configure,
         IProgress<AntigravityInstallProgress> progress, CancellationToken token)
     {
         string? staged = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromMinutes(20));
+        // The 320 MiB official package can take much longer than 20 minutes on a slow connection.
+        // curl has a separate idle-transfer limit; keep a generous hard bound for the entire job.
+        deadline.CancelAfter(TimeSpan.FromHours(6));
         var ct = deadline.Token;
         try
         {
@@ -85,9 +105,9 @@ public static class AntigravityCliInstaller
             var initial = discover();
             if (initial.CliPath is { } installed) return new(AntigravityInstallStage.Complete, installed);
             if (!initial.CanInstall || !Path.IsPathRooted(local) || string.IsNullOrWhiteSpace(local))
-                return new(AntigravityInstallStage.Failed);
+                return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.DiscoveryUncertain);
             var platform = architecture switch { "AMD64" => "windows_amd64", "ARM64" => "windows_arm64", _ => null };
-            if (platform is null) return new(AntigravityInstallStage.Failed);
+            if (platform is null) return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.UnsupportedArchitecture);
             var bin = Path.Combine(local, "agy", "bin");
             var destination = Path.Combine(bin, "agy.exe");
             UpdateDownloadClient.RejectReparseAncestors(bin);
@@ -96,27 +116,20 @@ public static class AntigravityCliInstaller
             CleanupOldStaging(bin);
             if (File.Exists(destination)) return new(AntigravityInstallStage.Complete, destination);
             progress.Report(new(AntigravityInstallStage.Preparing));
-            var manifestJson = await ReadManifestAsync(http, new Uri(ManifestRoot + platform + ".json"), ct).ConfigureAwait(false);
-            var manifest = AntigravityCliManifest.Parse(manifestJson, architecture);
+            var manifestJson = await readManifest(new Uri(ManifestRoot + platform + ".json"), bin, ct).ConfigureAwait(false);
+            AntigravityCliManifest manifest;
+            try { manifest = AntigravityCliManifest.Parse(manifestJson, architecture); }
+            catch (Exception error) when (error is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException)
+            { throw new AntigravityInstallException(AntigravityInstallFailure.InvalidManifest); }
             var available = new DriveInfo(Path.GetPathRoot(bin)!).AvailableFreeSpace;
-            if (available < 512L * 1024 * 1024) throw new IOException("Insufficient disk space.");
+            if (available < 512L * 1024 * 1024) throw new AntigravityInstallException(AntigravityInstallFailure.DiskSpace);
             staged = Path.Combine(bin, ".codexquotatray-" + Guid.NewGuid().ToString("N") + ".download");
-            using (var response = await http.GetAsync(manifest.Uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
-            {
-                response.EnsureSuccessStatusCode();
-                using var abort = ct.Register(response.Dispose);
-                var total = response.Content.Headers.ContentLength;
-                if (total is <= 0 or > MaximumBytes) throw new InvalidDataException("Invalid download length.");
-                using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-                using var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
-                await DownloadAsync(stream, file, total, manifest.Sha512, progress, ct).ConfigureAwait(false);
-                await file.FlushAsync(ct).ConfigureAwait(false);
-            }
+            await download(manifest, staged, progress, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             // Honor installations completed by the user's own installer while the download was running.
             var current = discover();
             if (current.CliPath is { } existing) return new(AntigravityInstallStage.Complete, existing);
-            if (!current.CanInstall) return new(AntigravityInstallStage.Failed);
+            if (!current.CanInstall) return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.DiscoveryUncertain);
             UpdateDownloadClient.RejectReparseAncestors(staged);
             UpdateDownloadClient.RejectReparseAncestors(destination);
             ct.ThrowIfCancellationRequested();
@@ -131,7 +144,11 @@ public static class AntigravityCliInstaller
             return new(configured ? AntigravityInstallStage.Complete : AntigravityInstallStage.SetupFailed, destination);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception) { return new(AntigravityInstallStage.Failed); }
+        catch (OperationCanceledException) { return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.Timeout); }
+        catch (AntigravityInstallException error) { return new(AntigravityInstallStage.Failed, Failure: error.Failure, CurlExit: error.CurlExit, HttpStatus: error.HttpStatus); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.FileAccess); }
+        catch (Exception) { return new(AntigravityInstallStage.Failed, Failure: AntigravityInstallFailure.Unknown); }
         finally
         {
             if (staged is not null)
@@ -140,6 +157,21 @@ public static class AntigravityCliInstaller
                 catch (Exception) { /* Never remove anything other than this job's staging file. */ }
             }
         }
+    }
+
+    // Synthetic transport for the offline core tests; production always uses the official Windows curl route.
+    private static async Task DownloadWithHttpAsync(HttpClient http, AntigravityCliManifest manifest, string staged,
+        IProgress<AntigravityInstallProgress> progress, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(manifest.Uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        using var abort = ct.Register(response.Dispose);
+        var total = response.Content.Headers.ContentLength;
+        if (total is <= 0 or > MaximumBytes) throw new InvalidDataException("Invalid download length.");
+        using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        using var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
+        await DownloadAsync(stream, file, total, manifest.Sha512, progress, ct).ConfigureAwait(false);
+        await file.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private static async Task<string> ReadManifestAsync(HttpClient client, Uri uri, CancellationToken ct)
@@ -244,10 +276,10 @@ public static class AntigravityCliInstaller
     {
         try
         {
-            foreach (var file in Directory.EnumerateFiles(bin, ".codexquotatray-*.download").Take(32))
+            foreach (var file in Directory.EnumerateFiles(bin, ".codexquotatray-*").Take(96))
             {
                 var name = Path.GetFileName(file);
-                if (!Regex.IsMatch(name, @"\A\.codexquotatray-[0-9a-f]{32}\.download\z") ||
+                if (!Regex.IsMatch(name, @"\A\.codexquotatray-[0-9a-f]{32}\.(?:download(?:\.headers)?|manifest)\z") ||
                     DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < TimeSpan.FromDays(1)) continue;
                 UpdateDownloadClient.RejectReparseAncestors(file);
                 File.Delete(file);

@@ -34,10 +34,11 @@ internal sealed class AntigravityTrayController : IDisposable
     private long _elapsedMs;
     private int _failures;
     private int _installFailures;
-    private bool _installing;
+    private bool _installing, _installEligible;
     private DateTimeOffset _installRetryAfter = DateTimeOffset.MinValue;
     private AntigravityInstallProgress? _installProgress;
     private AntigravityInstallStage? _lastInstallStage;
+    private AntigravityInstallResult? _lastInstallResult;
     private Icon? _icon;
     private (int?, bool, int)? _rendered;
 
@@ -99,6 +100,10 @@ internal sealed class AntigravityTrayController : IDisposable
     public string Diagnostic => "Antigravity（独立只读来源）：present=" + _present +
         " cliPresent=" + (_cliPath is not null) + " status=" + Status +
         " installStage=" + (_lastInstallStage?.ToString() ?? "None") +
+        " installEligible=" + _installEligible +
+        " installFailure=" + (_lastInstallResult?.Failure.ToString() ?? "None") +
+        " curlExit=" + (_lastInstallResult?.CurlExit?.ToString() ?? "none") +
+        " installHttp=" + (_lastInstallResult?.HttpStatus?.ToString() ?? "none") +
         " elapsedMs=" + _elapsedMs + " groups=" + (Snapshot?.Groups.Count ?? 0) +
         " lastAttemptUtc=" + (_lastAttempt?.ToString("O") ?? "none") +
         " lastSuccessUtc=" + (LastSuccess?.ToString("O") ?? "none");
@@ -132,10 +137,12 @@ internal sealed class AntigravityTrayController : IDisposable
             var detected = await Task.Run(AntigravityLocator.Discover, token);
             if (_stopping) return;
             _presence = _presence.Observe(detected.Present);
+            _installEligible = detected.CanInstall;
             if (detected.Present == false)
             {
                 _cliPath = null;
                 _installProgress = null;
+                _lastInstallResult = null; _lastInstallStage = null;
                 _installFailures = 0; _installRetryAfter = DateTimeOffset.MinValue;
                 _display = new(AntigravityReadStatus.MissingCli);
                 _tray.Visible = false;
@@ -177,6 +184,7 @@ internal sealed class AntigravityTrayController : IDisposable
                 finally { _installing = false; }
                 if (_stopping) return;
                 _lastInstallStage = install.Stage;
+                _lastInstallResult = install;
                 if (install.CliPath is { } installed)
                 {
                     _installProgress = null;
@@ -188,7 +196,7 @@ internal sealed class AntigravityTrayController : IDisposable
                 }
                 else
                 {
-                    _installProgress = new(AntigravityInstallStage.Failed);
+                    _installProgress = new(AntigravityInstallStage.Failed, Failure: install.Failure);
                     _display = new(AntigravityReadStatus.MissingCli);
                     _installFailures = Math.Min(4, _installFailures + 1);
                     _installRetryAfter = DateTimeOffset.UtcNow.AddMinutes(15 * (1 << (_installFailures - 1)));
