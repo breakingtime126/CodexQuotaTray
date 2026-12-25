@@ -3,6 +3,10 @@
     <TargetFrameworks>net8.0;net48</TargetFrameworks>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Resources/Brand/*.png">
+      <LogicalName>CodexQuota.Brand.%(Filename)%(Extension)</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
     <EmbeddedResource Include="Resources/Fetch-Update.ps1" LogicalName="CodexQuota.Update.ps1" />
     <EmbeddedResource Include="Resources/Fetch-ResetState.ps1" LogicalName="CodexQuota.ResetFeed.ps1" />
   </ItemGroup>

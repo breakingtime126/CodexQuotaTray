@@ -23,7 +23,11 @@ public static class HoverCardLayout
     }
     public static float ResetFeedHeight(HoverCardModel model) =>
         ((model.ResetFeed?.Latest is null ? 0 : 1) + (model.ResetFeed?.Forecast is null ? 0 : 1)) * ResetFeedRowHeight;
-    public static float ContentHeight(HoverCardModel model) => HeaderHeight +
+    public const float AntigravityGroupHeight = 29, AntigravityBucketHeight = 63;
+    public static float ContentHeight(HoverCardModel model) => model.Antigravity is { } ag
+        ? HeaderHeight + ag.Groups.Sum(group => AntigravityGroupHeight + group.Buckets.Count * AntigravityBucketHeight) +
+            (model.Status.Length > 0 ? 30 : 0) + 32
+        : HeaderHeight +
         QuotasHeight(model) + ResetFeedHeight(model) + CardsHeaderHeight +
         model.Cards.Count * TicketHeight + (model.CardNote.Length > 0 ? 28 : 0) +
         (model.Status.Length > 0 ? model.LastSuccess.Length > 0 ? 54 : 34 : 0) +

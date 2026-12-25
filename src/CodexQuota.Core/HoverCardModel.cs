@@ -22,6 +22,7 @@ public sealed record HoverCardModel(IReadOnlyList<HoverQuota> Quotas, HoverQuota
 {
     public OutputSpeedView? OutputSpeed { get; init; }
     public ResetFeedPresentation? ResetFeed { get; init; }
+    public AntigravityHoverContent? Antigravity { get; init; }
     // This is the successful quota read, never the completion time of the TPS sample.
     public string QuotaRefresh { get; init; } = "";
     public string QuotaRefreshLabel => QuotaRefresh.Length > 0 ? "更新于 " + QuotaRefresh : "尚未更新";

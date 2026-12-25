@@ -32,6 +32,9 @@ public static class TrayIconRasterizer
     private static readonly Color Backing = new(16, 26, 36);
     private static readonly Color Track = new(61, 79, 94);
     private static readonly Color Mint = new(101, 236, 183);
+    private static readonly Color AntigravityBlue = new(93, 173, 255);
+    private static readonly Color AntigravityMuted = new(115, 147, 182);
+    private static readonly Color AntigravityTrack = new(42, 69, 102);
     private static readonly Color White = new(249, 252, 255);
     private static readonly Color Neutral = new(158, 174, 186);
     private static readonly Color Amber = new(255, 193, 92);
@@ -58,7 +61,7 @@ public static class TrayIconRasterizer
     /// the active arc; NaN disables it. Unknown and stale states never show a live highlight.
     /// </summary>
     public static RgbaImage RenderFrame(int size, int? displayPercent, double? ringPercent,
-        bool stale = false, double sweepPhase = double.NaN, bool notification = false)
+        bool stale = false, double sweepPhase = double.NaN, bool notification = false, bool antigravity = false)
     {
         if (size is < 16 or > 256)
             throw new ArgumentOutOfRangeException(nameof(size), "Use a size from 16 through 256 pixels.");
@@ -86,7 +89,10 @@ public static class TrayIconRasterizer
         bool dashed = stale || displayPercent is null;
         // Severity follows the latest displayed reading, not a transitional arc from an older
         // reading. Stale/unknown has a separate neutral treatment, never a quota-warning hue.
-        var activeColor = dashed ? Neutral : displayPercent < 10 ? Coral : displayPercent <= 30 ? Amber : Mint;
+        var activeColor = dashed ? (antigravity ? AntigravityMuted : Neutral)
+            : displayPercent < 10 ? Coral : displayPercent <= 30 ? Amber : antigravity ? AntigravityBlue : Mint;
+        // At 0% the arc must remain empty, but the number still signals exhaustion.
+        var digitColor = antigravity && !dashed && displayPercent <= 30 ? activeColor : White;
         bool glint = !dashed && ringValue > 0 && !double.IsNaN(sweepPhase) && sweepPhase > 0 && sweepPhase < 1;
         double glintAngle = glint ? sweepPhase * progressAngle : 0;
         double glintStrength = glint ? Math.Sin(sweepPhase * Math.PI) * 0.80 : 0;
@@ -121,7 +127,7 @@ public static class TrayIconRasterizer
                     }
                     else
                     {
-                        color = Track;
+                        color = antigravity ? AntigravityTrack : Track;
                         active = ringValue > 0 && angle <= progressAngle;
                     }
                 }
@@ -163,9 +169,9 @@ public static class TrayIconRasterizer
             if (covered == 0) continue;
             int mask = glyphMask[y * size + x];
             // Text is a cached grayscale coverage mask, not blurred bitmap rectangles or RGB subpixels.
-            pixels[offset] = Mix((red + covered / 2) / covered, White.R, mask);
-            pixels[offset + 1] = Mix((green + covered / 2) / covered, White.G, mask);
-            pixels[offset + 2] = Mix((blue + covered / 2) / covered, White.B, mask);
+            pixels[offset] = Mix((red + covered / 2) / covered, digitColor.R, mask);
+            pixels[offset + 1] = Mix((green + covered / 2) / covered, digitColor.G, mask);
+            pixels[offset + 2] = Mix((blue + covered / 2) / covered, digitColor.B, mask);
             pixels[offset + 3] = (byte)((covered * 255 + 32) / 64);
         }
         if (notification) PaintNotification(pixels, glyphMask, size);

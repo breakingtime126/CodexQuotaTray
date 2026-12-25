@@ -56,6 +56,44 @@ internal static class TrayMenuSmoke
             if (!SystemInformation.HighContrast)
                 Check((diagnosticDialog.Document.BackColor.R < 100) == (themeMode == ThemePreference.Dark), "document theme follows preference " + themeMode);
         }
+        // Render the production cards for both providers without starting a tray, CLI or account.
+        var sampleNow = new DateTimeOffset(2030, 1, 5, 8, 0, 0, TimeSpan.Zero);
+        var usage = new AntigravityUsage(new[]
+        {
+            new AntigravityGroup("Gemini Models", new[]
+            {
+                new AntigravityBucket("5h", .84, null, sampleNow.AddHours(3)),
+                new AntigravityBucket("weekly", .20, null, sampleNow.AddDays(2))
+            }),
+            new AntigravityGroup("Claude and GPT models", new[]
+            {
+                new AntigravityBucket("5h", .08, null, sampleNow.AddHours(4)),
+                new AntigravityBucket("weekly", 0, null, null)
+            })
+        });
+        foreach (var mode in new[] { ThemePreference.Light, ThemePreference.Dark })
+        {
+            var dark = mode == ThemePreference.Dark;
+            WindowsAppTheme.Select(mode);
+            var model = AntigravityHoverContent.Create(usage, sampleNow, AntigravityReadStatus.Ready, sampleNow);
+            var size = new Size(HoverCardLayout.PixelWidth(1), HoverCardLayout.PixelHeight(model, 1, 680));
+            using var agCard = HoverCardRenderer.Render(model, size, 1, 0, darkMode: dark, textPainter: new NativeHoverTextPainter());
+            Check(agCard.Width == size.Width && agCard.Height == size.Height, "Antigravity card layout " + mode);
+            Check(agCard.GetPixel(0, 0).A < 255, "Antigravity has rounded transparent corners " + mode);
+            const int x = 40, firstBar = 109, secondBar = 172, thirdBar = 264;
+            var blue = dark ? Color.FromArgb(93,173,255) : Color.FromArgb(36,112,212);
+            Check(agCard.GetPixel(x, firstBar).ToArgb() == blue.ToArgb(), "Antigravity healthy blue " + mode);
+            Check(agCard.GetPixel(x, secondBar).ToArgb() == HoverCardRenderer.ToneColor(HoverTone.Amber, true, dark).ToArgb(),
+                "Antigravity warning amber " + mode);
+            // 8% still fills more than x - (Shadow + Padding) logical pixels.
+            Check(agCard.GetPixel(x, thirdBar).ToArgb() == HoverCardRenderer.ToneColor(HoverTone.Red, true, dark).ToArgb(),
+                "Antigravity depleted red " + mode);
+            var old = HoverCardModel.Create(QuotaState.Initial, sampleNow, OutputSpeedView.Create(null, sampleNow, pendingWork: true));
+            using var codexCard = HoverCardRenderer.Render(old,
+                new Size(HoverCardLayout.PixelWidth(1), HoverCardLayout.PixelHeight(old, 1, 680)), 1, 0,
+                darkMode: dark, textPainter: new NativeHoverTextPainter());
+            Check(old.Antigravity is null && old.OutputSpeed is not null && codexCard.Height > 0, "Codex existing card and TPS renderer " + mode);
+        }
         WindowsAppTheme.Select(ThemePreference.System);
         using var root = new TrayContextMenuStrip { Renderer = new TrayMenuRenderer(), ShowItemToolTips = true };
         var settings = new ToolStripMenuItem("设置");

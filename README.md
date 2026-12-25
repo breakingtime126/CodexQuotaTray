@@ -1,6 +1,6 @@
 # CodexQuotaTray
 
-一个轻量的 Windows 托盘工具，随时查看 Codex 剩余额度、重置时间和估算输出速度（TPS）。
+一个轻量的 Windows 托盘工具，随时查看 Codex 剩余额度、重置时间和估算输出速度（TPS），以及 Google Antigravity 分组额度。
 
 [下载与版本](https://github.com/breakingtime126/CodexQuotaTray/releases) · [自动更新说明](docs/automatic-updates.md) · [问题反馈](https://github.com/breakingtime126/CodexQuotaTray/issues)
 
@@ -16,6 +16,8 @@
 ## 主要功能
 
 - **额度一眼可见**：托盘数字与悬停卡显示剩余额度、账号重置时间和重置卡到期时间。悬停只展示已读数据，不另发刷新请求。
+- **独立双托盘**：检测到哪个 Harness 就显示哪个；Codex 与 Google Antigravity 各有圆形数字环和独立悬停卡片，互不阻塞。
+- **反重力额度**：使用官方 `agy usage --json`，显示各模型组的 5 小时与周额度。图标显示各组周额度中的最低百分比；没有可靠百分比时显示未知。健康蓝色（>30%）、警告黄色（10–30%）、枯竭风险红色（<10%）。
 - **多种数据来源**：支持 Codex CLI、VSCode 插件和 Desktop；默认自动选择，也可手动指定。
 - **输出速度参考**：显示模型、推理档位和估算 tok/s；无新样本时保留并标记上次记录。
 - **自动用卡**：默认在周额度实际剩余 ≤1% 或重置卡到期前 10 分钟开始尝试使用指定卡，仍以服务端重置资格为准；可在右键“设置 → 自动使用重置卡”关闭，已保存的关闭选择会保留。[使用与限制](docs/auto-reset-cards.md)
@@ -31,7 +33,7 @@
 
 - Windows 10 1903+ 或 Windows 11，x64。
 - .NET Framework 4.8；运行程序不需要安装 .NET 8 SDK。
-- 已安装并登录 Codex CLI、官方 VSCode 插件或 Codex Desktop 中的至少一种。
+- 已安装并登录 Codex CLI、官方 VSCode 插件、Codex Desktop 或 Google Antigravity 中的至少一种。反重力读取需要支持 `agy usage --json` 的官方 CLI（已验证 1.5.32）；仅安装桌面端或官方 VS Code 插件时提示安装 CLI。
 
 **首次使用**
 
@@ -42,6 +44,8 @@
 
 默认自动模式依次尝试 CLI → VSCode 插件 → Desktop，并优先沿用已成功的来源。
 未能读取额度时，先确认对应 Codex 已登录，再打开右键“帮助与诊断 → 查看连接诊断”。
+
+反重力额度独立于 Codex，每轮起点之间正常间隔 30 秒；失败后按退避重试，继续显示上次成功结果及更新时间。不读取认证凭据，不启动模型对话，不执行重置、充值或支付。Codex 自动用卡机制不用于反重力。[官方 CLI 额度命令](https://antigravity.google/docs/cli/commands/usage/)。
 
 ## 自动更新
 
@@ -95,5 +99,5 @@ TPS 全目录发现间隔由 3 秒改为 15 秒，已跟踪会话仍每 3 秒增
 
 ## 许可与声明
 
-本工具非 OpenAI 官方产品。主应用暂未指定统一的根级开源许可证；源码公开可见不代表授予任意再许可权。
+本工具独立开发，非 OpenAI 或 Google 官方产品，未暗示赞助或背书；悬浮窗内官方品牌标识仅用于识别对应数据来源，归原权利人所有。主应用暂未指定统一的根级开源许可证；源码公开可见不代表授予任意再许可权。
 第三方组件分别遵循其原有许可证，许可与署名见 [third_party](third_party/)、[native/quota-reader](native/quota-reader/) 及程序“关于／许可”。

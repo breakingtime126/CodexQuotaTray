@@ -63,7 +63,7 @@ internal sealed class TrayHoverPopup : Form
         _linkTooltip.SetToolTip(this, "");
         Cursor = Cursors.Default;
         _model = model;
-        AccessibleName = "Codex 额度";
+        AccessibleName = model.Antigravity is null ? "Codex 额度" : "Google Antigravity 额度";
         AccessibleDescription = model.AccessibleText;
         _ = Handle;
         LayoutContent();

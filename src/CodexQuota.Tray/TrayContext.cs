@@ -7,6 +7,9 @@ namespace CodexQuota.Tray;
 internal sealed class TrayContext : ApplicationContext
 {
     private readonly NativeTrayIcon _tray;
+    private readonly AntigravityTrayController _antigravity;
+    private HarnessPresence _codexPresence;
+    private bool _codexPresent => _codexPresence.Present;
     private readonly TrayContextMenuStrip _menu;
     private readonly ToolStripMenuItem _refresh = new("立即刷新");
     private readonly ToolStripMenuItem _sourceMenu = new("数据来源");
@@ -78,8 +81,8 @@ internal sealed class TrayContext : ApplicationContext
     private (int?, bool, int, long, bool)? _rendered;
     private bool _exiting;
     private readonly AutoUpdateController _updates;
-    internal bool IsTrayReady => _tray.TryGetVisibilityIdentity(out _, out _);
-    internal Rectangle UpdateWorkArea => _tray.UpdateWorkArea();
+    internal bool IsTrayReady => _tray.TryGetVisibilityIdentity(out _, out _) || _antigravity.IsReady;
+    internal Rectangle UpdateWorkArea => _codexPresent ? _tray.UpdateWorkArea() : _antigravity.WorkArea;
 
     public TrayContext(string? cliPath)
     {
@@ -167,11 +170,11 @@ internal sealed class TrayContext : ApplicationContext
         _menu.Opening += (_, _) => { ApplyTheme(); Render(); ApplyStartupState(_startupManager.Inspect()); };
         ApplyTheme();
         Render();
-        _tray.Visible = true;
-        _visibilityTask = AttemptTrayVisibilityAsync();
+        // Provider detection starts after the UI message loop. Neither icon is shown merely because the tool is installed.
         _clock.Tick += (_, _) =>
         {
-            _clock.Stop(); // One-shot wake: no idle 1 Hz repaint/poll loop.
+            _clock.Stop();
+            if (!_codexPresent) return; // One-shot wake: no idle 1 Hz repaint/poll loop.
             Render();
             // Keep the planned deadline until a read starts, including a cooldown crossing.
             var cardDue = _autoResetSchedule.IsDue(_autoReset.Enabled, DateTimeOffset.UtcNow);
@@ -190,20 +193,47 @@ internal sealed class TrayContext : ApplicationContext
         _speedTimer.Tick += (_, _) =>
         {
             _speedTimer.Stop();
-            if (!_exiting && _speedTask.IsCompleted) _speedTask = PollSpeedAsync();
+            if (!_exiting && _codexPresent && _speedTask.IsCompleted) _speedTask = PollSpeedAsync();
         };
-        _speedTimer.Start(); // Separate incremental local reader, never triggered by hover.
         _resetTimer.Tick += (_, _) =>
         {
             _resetTimer.Stop();
-            if (_exiting) return;
+            if (_exiting || !_codexPresent) return;
             Render(); // Exact forecast expiry/relative time updates require no HTTP request.
             if (_resetTask.IsCompleted && _resetPolicy.TryBegin(DateTimeOffset.UtcNow))
                 _resetTask = PollResetFeedAsync();
             else ScheduleResetWake();
         };
-        _resetTimer.Start(); // Independent of quota, hover, TPS, cleanup, and source selection.
-        _clock.Start(); // First refresh after the message loop starts; all UI stays on its own thread.
+        _antigravity = new AntigravityTrayController(_cliPath, ApplyCodexPresence, GetTrayIconSize,
+            () => _themePreference.Preference, SelectTheme, _startup, _updates.AutomaticItem, _updates.CheckItem,
+            owner => ShowConnectionDiagnostics(owner), CloseAsync, _tray.HideHover);
+        _tray.HoverEntered += (_, _) => _antigravity.HideHover();
+    }
+
+    private void ApplyCodexPresence(bool? detected)
+    {
+        if (_exiting) return;
+        // Only positive installation evidence creates an icon. An inconclusive later
+        // probe does not remove a previously confirmed provider.
+        var previous = _codexPresence.Present;
+        _codexPresence = _codexPresence.Observe(detected);
+        if (previous == _codexPresence.Present) return;
+        if (!_codexPresence.Present)
+        {
+            _tray.Visible = false;
+            _clock.Stop(); _speedTimer.Stop(); _resetTimer.Stop(); StopAnimation();
+            _quotaPresentation.Clear(); _state = QuotaState.Initial; _hoverState = null;
+            _autoResetSchedule.Reset();
+            return;
+        }
+        _quotaPresentation.Clear(); _state = QuotaState.Initial; _hoverState = null;
+        Render();
+        _tray.Visible = true;
+        _visibilityTask = AttemptTrayVisibilityAsync();
+        if (_speedTask.IsCompleted) _speedTimer.Start();
+        if (_resetTask.IsCompleted) _resetTimer.Start();
+        BeginRefresh();
+        if (!_refreshPolicy.InFlight) ScheduleNextWake();
     }
 
     private async Task PollResetFeedAsync()
@@ -218,11 +248,12 @@ internal sealed class TrayContext : ApplicationContext
             result = new(ResetFeedReadStatus.NetworkError, Diagnostic: ResetFeedDiagnostic.Unexpected(error, clock.ElapsedMilliseconds));
         }
         if (_exiting) return;
-        _resetRead = result; // Fail closed for this optional feature; never retain visible stale API data.
-        _resetPresentationDirty = true;
         _resetPolicy.Complete(result, DateTimeOffset.UtcNow);
         _resetDiagnostics = new(null, attempt with { CompletedAt = DateTimeOffset.UtcNow, Result = result },
             _resetPolicy.NextPollAt);
+        if (!_codexPresent) return; // Complete the independent poll even if the provider was removed.
+        _resetRead = result; // Fail closed for this optional feature; never retain visible stale API data.
+        _resetPresentationDirty = true;
         _hoverState = null;
         Render();
         ScheduleResetWake();
@@ -230,7 +261,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void ScheduleResetWake()
     {
-        if (_exiting) return;
+        if (_exiting || !_codexPresent) return;
         var now = DateTimeOffset.UtcNow;
         var due = _resetPolicy.NextPollAt;
         if (_resetPresentation.NextChange is { } change && change < due) due = change;
@@ -282,7 +313,7 @@ internal sealed class TrayContext : ApplicationContext
         try
         {
             var result = await _speedReader.PollAsync(_stop.Token);
-            if (_exiting) return;
+            if (_exiting || !_codexPresent) return;
             canCatchUp = result.CanCatchUp;
             _speedResult = result;
             _speedUnavailable = false;
@@ -302,7 +333,7 @@ internal sealed class TrayContext : ApplicationContext
         }
         finally
         {
-            if (!_exiting) { _speedTimer.Interval = _speedSchedule.NextDelay(canCatchUp); _speedTimer.Start(); }
+            if (!_exiting && _codexPresent) { _speedTimer.Interval = _speedSchedule.NextDelay(canCatchUp); _speedTimer.Start(); }
         }
     }
 
@@ -357,7 +388,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void BeginRefresh(RefreshTrigger trigger = RefreshTrigger.Manual)
     {
-        if (_exiting || _cleanup.RefreshPaused || _requests.ReadsBlocked || _requests.SwitchPending || !_refreshPolicy.CanRequest(DateTimeOffset.UtcNow) ||
+        if (_exiting || !_codexPresent || _cleanup.RefreshPaused || _requests.ReadsBlocked || _requests.SwitchPending || !_refreshPolicy.CanRequest(DateTimeOffset.UtcNow) ||
             !_requests.TryBeginRead(out var read)) return;
         if (!_refreshPolicy.TryBegin(DateTimeOffset.UtcNow, trigger)) { read!.Dispose(); return; }
         _autoResetSchedule.ReadStarted(DateTimeOffset.UtcNow);
@@ -438,6 +469,11 @@ internal sealed class TrayContext : ApplicationContext
             request.TryApply(() =>
             {
                 if (_exiting) return;
+                if (!_codexPresent)
+                {
+                    CompleteDiagnostics(request, ReadStatus.Unavailable, SourceReadOutcome.Cancelled, DateTimeOffset.UtcNow);
+                    return;
+                }
                 var now = DateTimeOffset.UtcNow;
                 var resultSource = read.Status == ReadStatus.Ready ? router.ActiveSource : router.LastAttemptedSource;
                 // Never carry another installation's numbers or animation into a new backend result.
@@ -614,6 +650,7 @@ internal sealed class TrayContext : ApplicationContext
         _themeWarning.Text = _themePreference.Status == ThemePreferenceStatus.SaveFailed
             ? "主题仅本次生效，未保存…" : "主题设置有提示…";
         _menu.Invalidate(true);
+        _antigravity?.RefreshTheme();
     }
 
     private void Render()
@@ -757,7 +794,7 @@ internal sealed class TrayContext : ApplicationContext
         _ => QuotaState.StatusText(_state.Status)
     };
 
-    private void ShowConnectionDiagnostics()
+    private void ShowConnectionDiagnostics(TrayContextMenuStrip? owner = null)
     {
         // Capture once. All round/status/source evidence below belongs to this immutable snapshot.
         // Opening this window does not discover a component or perform an account/network read.
@@ -773,9 +810,9 @@ internal sealed class TrayContext : ApplicationContext
             SourceReadDiagnosticText.Format(snapshot) +
             "\r\n\r\n" + ResetFeedDiagnosticText.Format(resetSnapshot, _resetPresentation, DateTimeOffset.UtcNow) +
             "\r\n最近本地响应元数据：\r\n" + OutputMetadataDiagnostic.Format(_speedResult, _speedUnavailable) +
-            "\r\n\r\n当前轮与最近完成轮分别显示；generation 和 round 标明归属。未记录阶段不推断为已执行。自动模式允许顺序尝试；手动选择不回退。仅含固定标签、数字版本、阶段耗时和错误码；不含账号、地址、路径、令牌或服务原文。";
+            "\r\n\r\n" + _antigravity.Diagnostic + "\r\n\r\n当前轮与最近完成轮分别显示；generation 和 round 标明归属。未记录阶段不推断为已执行。自动模式允许顺序尝试；手动选择不回退。仅含固定标签、数字版本、阶段耗时和错误码；不含账号、地址、路径、令牌或服务原文。";
         using var dialog = new TrayDocumentDialog(UpdateWorkArea, version?.ToString() ?? "unknown", text);
-        dialog.ShowDialog(_menu);
+        dialog.ShowDialog(owner ?? _menu);
     }
 
     internal Task RequestHandoffExitAsync() => CloseAsync();
@@ -793,7 +830,8 @@ internal sealed class TrayContext : ApplicationContext
         _requests.Dispose();
         _stop.Cancel();
         _tray.Visible = false;
-        await Task.WhenAll(_refreshTask, _speedTask, _resetTask, _sourceSwitchTask);
+        var agStop = _antigravity.StopAsync();
+        await Task.WhenAll(_refreshTask, _speedTask, _resetTask, _sourceSwitchTask, agStop);
         // COM is bounded in the child. Native process creation itself is an OS call
         // that cannot be force-interrupted; never let that experiment block UI exit.
         // The background launcher does not keep this process alive, and its private
@@ -822,6 +860,7 @@ internal sealed class TrayContext : ApplicationContext
             _animationTimer.Dispose();
             _tray.Visible = false;
             _tray.Dispose();
+            _antigravity.Dispose();
             _icon?.Dispose();
             var font = _menu.Font;
             _menu.Dispose();
@@ -833,7 +872,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private void ScheduleNextWake()
     {
-        if (_exiting) return;
+        if (_exiting || !_codexPresent) return;
         var now = DateTimeOffset.UtcNow;
         _autoResetSchedule.Observe(_autoReset.Enabled, _autoReset.NextDue(_state.ResetCards, now));
         var wake = _autoResetSchedule.NextWake(_refreshPolicy,

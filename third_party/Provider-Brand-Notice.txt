@@ -1,0 +1,11 @@
+Provider brand identifiers
+Codex and the Codex logo belong to OpenAI; Google Antigravity and its logo belong to Google.
+These unmodified logo files identify the respective quota provider in independent informational readouts; this project is not sponsored, endorsed, or affiliated with either provider.
+Official source: https://openai.com/brand/ (Codex-logos.zip; black/white lockups, November 2026)
+Official source: https://antigravity.google/press/ (product lockups, full color and reverse)
+The marks remain subject to the respective brand usage terms. No trademark rights or additional license are claimed.
+SHA-256:
+Codex.Light.png fffe9aa55f1c95d653d4ce8d3a75b203444eb7794e98cc3403c8745de468fcb3
+Codex.Dark.png 91c2f024adffbce419e20cd073b1696ee191ec68ca2a3ab101ae5de6c270597f
+Antigravity.Light.png 13c10333774fad39f738f383d987e6df0a4a87272d1eea6880a2a05e6943eada
+Antigravity.Dark.png 77d63d3e997b6720693ed8adceafac3167092fa0f874d7a3eaf19460bfdc4d7f

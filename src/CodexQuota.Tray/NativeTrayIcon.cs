@@ -16,7 +16,8 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
     private const uint DismissMenuMessage = 0x8002;
     private const uint MessageFlag = 0x01, IconFlag = 0x02, TipFlag = 0x04, GuidFlag = 0x20, ShowTipFlag = 0x80;
     private const uint AllFields = MessageFlag | IconFlag | TipFlag;
-    private static readonly Guid IconGuid = new("c0da730b-8089-4679-9ce1-e44b70296f4b");
+    private static readonly Guid CodexIconGuid = new("c0da730b-8089-4679-9ce1-e44b70296f4b");
+    private readonly Guid _iconGuid;
     private readonly uint _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 50 };
     private readonly System.Windows.Forms.Timer _registrationTimer = new();
@@ -61,8 +62,12 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
     public event EventHandler? Selected;
     public event Action<HoverLinkRegion>? LinkActivated;
 
-    public NativeTrayIcon()
+    public event EventHandler? HoverEntered;
+    internal void HideHover() => EndHover();
+
+    public NativeTrayIcon(Guid? iconGuid = null)
     {
+        _iconGuid = iconGuid ?? CodexIconGuid;
         CreateHandle(new CreateParams { Caption = "CodexQuotaTray.MessageWindow" });
         _sessionWatchRegistered = WTSRegisterSessionNotification(Handle, NotifyForThisSession);
         _hoverTimer.Tick += (_, _) => CheckPointer();
@@ -112,7 +117,7 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         Flags = fields | (identity == TrayIconIdentity.Guid ? GuidFlag : 0) |
             (TrayHoverPolicy.RequiresPopup(_text) ? 0 : ShowTipFlag),
         Callback = CallbackMessage, Icon = _icon?.Handle ?? IntPtr.Zero,
-        Tip = TrayHoverPolicy.NativeText(_text), Info = "", InfoTitle = "", Guid = identity == TrayIconIdentity.Guid ? IconGuid : Guid.Empty
+        Tip = TrayHoverPolicy.NativeText(_text), Info = "", InfoTitle = "", Guid = identity == TrayIconIdentity.Guid ? _iconGuid : Guid.Empty
     };
     private void Update(uint fields = AllFields)
     {
@@ -179,7 +184,7 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
     {
         if (_disposed || !_visible || !_registration.IsAdded) return;
         var entered = _hover.Enter();
-        if (entered) _hoverSession.Reset();
+        if (entered) { _hoverSession.Reset(); HoverEntered?.Invoke(this, EventArgs.Empty); }
         _hoverSession.Open(fromShell, !fromShell || (TryGetBounds(out var bounds) && bounds.Contains(Cursor.Position)));
         if (_popup.IsActive) _hoverSession.Suppress();
         ShowHoverPopup();
@@ -252,7 +257,7 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         var identity = new NotifyIconIdentifier
         {
             Size = (uint)Marshal.SizeOf<NotifyIconIdentifier>(), Window = Handle, Id = 1,
-            Guid = _registration.Identity == TrayIconIdentity.Guid ? IconGuid : Guid.Empty
+            Guid = _registration.Identity == TrayIconIdentity.Guid ? _iconGuid : Guid.Empty
         };
         var result = ShellNotifyIconGetRect(ref identity, out var rect);
         rectangle = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);

@@ -112,12 +112,75 @@ internal static class HoverCardRenderer
         void Line(float y) { using var pen = new Pen(rule, .65f); g.DrawLine(pen, x, y, right, y); }
         Color ColorFor(HoverTone tone, bool progress = false) => highContrast ? SystemColors.WindowText : ToneColor(tone, progress, darkMode);
 
+        bool Brand(string product, RectangleF target)
+        {
+            var reverse = highContrast ? SystemColors.Window.GetBrightness() < .5f : darkMode;
+            using var stream = typeof(HoverCardModel).Assembly.GetManifestResourceStream(
+                "CodexQuota.Brand." + product + (reverse ? ".Dark.png" : ".Light.png"));
+            if (stream is null) return false;
+            using var image = Image.FromStream(stream);
+            var ratio = Math.Min(target.Width / image.Width, target.Height / image.Height);
+            var logoWidth = image.Width * ratio;
+            var logoHeight = image.Height * ratio;
+            var oldMode = g.InterpolationMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(image, new RectangleF(target.X, target.Y + (target.Height - logoHeight) / 2, logoWidth, logoHeight));
+            g.InterpolationMode = oldMode;
+            return true;
+        }
+
+        if (model.Antigravity is { } antigravity)
+        {
+            var blue = highContrast ? SystemColors.WindowText : darkMode ? Color.FromArgb(93, 173, 255) : Color.FromArgb(36, 112, 212);
+            if (!Brand("Antigravity", new RectangleF(x, Shadow + 7, textWidth, 27)))
+                Text("Google Antigravity", x, Shadow + 9, textWidth, 26, 14, fg, bold: true, number: true);
+            var groupY = Shadow + HeaderHeight;
+            foreach (var group in antigravity.Groups)
+            {
+                Line(groupY);
+                using (var dot = new SolidBrush(blue)) g.FillEllipse(dot, x + 1, groupY + 13, 5, 5);
+                Text(group.Name, x + 12, groupY + 1, textWidth - 12, 27, 13, fg, bold: true);
+                groupY += AntigravityGroupHeight;
+                foreach (var quota in group.Buckets)
+                {
+                    var percent = quota.Fraction is { } raw ? (int)Math.Floor(raw * 100) : (int?)null;
+                    var tone = HoverCardModel.QuotaTone(percent, quota.Stale);
+                    var valueColor = quota.Stale ? subdued : percent is null ? fg : tone == HoverTone.Mint ? blue : ColorFor(tone, true);
+                    Text(quota.Label + (quota.Stale ? " · 上次数据" : ""), x, groupY, textWidth - 75, 21, 11, subdued);
+                    Text(quota.Value, right - 75, groupY - 3, 75, 26, 20, valueColor, bold: true, alignRight: true, number: true);
+                    if (quota.Fraction is { } fraction)
+                    {
+                        var bar = new RectangleF(x, groupY + 25, textWidth, 6);
+                        using (var path = Rounded(bar, 3))
+                        using (var track = new SolidBrush(trackColor)) g.FillPath(track, path);
+                        if (fraction > 0)
+                        {
+                            using var path = Rounded(new RectangleF(x, bar.Y, (float)(textWidth * fraction), 6), 3);
+                            using var fill = new SolidBrush(valueColor);
+                            g.FillPath(fill, path);
+                        }
+                    }
+                    DateRow(quota.Relative, quota.Reset, "", x, groupY + 33, textWidth, 11, subdued);
+                    groupY += AntigravityBucketHeight;
+                }
+            }
+            Line(groupY);
+            if (model.Status.Length > 0)
+            {
+                Text(model.Status, x, groupY + 2, textWidth, 26, 11, subdued);
+                groupY += 30;
+            }
+            Text(model.QuotaRefreshLabel, x, groupY + 4, textWidth, 24, 11, subdued, alignRight: true);
+        }
+        else
+        {
         // One status dot is enough beside the title; percentage and bar below carry quota detail.
         using (var dot = new SolidBrush(ColorFor(model.Header.Tone, true)))
             g.FillEllipse(dot, x, Shadow + 18, 7, 7);
-        Text("Codex", x + 15, Shadow + 9, 62, 26, 14, fg, bold: true, number: true);
+        if (!Brand("Codex", new RectangleF(x + 11, Shadow + 4, 98, 34)))
+            Text("Codex", x + 15, Shadow + 9, 62, 26, 14, fg, bold: true, number: true);
         Text(model.QuotaRefreshLabel,
-            x + 78, Shadow + 10, textWidth - 78, 24, 11, subdued, alignRight: true);
+            x + 112, Shadow + 10, textWidth - 112, 24, 11, subdued, alignRight: true);
 
         var y = Shadow + HeaderHeight;
         var compact = model.Quotas.Count > 1;
@@ -258,6 +321,7 @@ internal static class HoverCardRenderer
             // Keep short metadata as one left-aligned phrase, rather than stretching
             // model and rate to opposite card edges. Only long models give up space.
             Text(tail, x + prefixWidth + modelWidth + 4, y + 7, tailWidth, 22, 11, speedColor);
+        }
         }
         g.Restore(saved);
         // Opaque text tiles near a scrolled viewport edge must not repaint the hairline border.

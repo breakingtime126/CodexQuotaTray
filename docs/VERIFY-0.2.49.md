@@ -1,0 +1,7 @@
+# 0.2.49 verification
+
+- Antigravity source: official [CLI usage command](https://antigravity.google/docs/cli/commands/usage/). Windows CLI 1.5.32 was checked once with `agy usage --json`, exited successfully in approximately 4.8 s, returned the structured command groups and weekly / 5h buckets, including omitted reset times. No model turn was made. No private response fields were stored.
+- Installation visibility is independent: confirmed Codex-only, Antigravity-only, both, neither; unknown subsequent probes preserve the previous confirmed state. Desktop and the [official VS Code extension](https://marketplace.visualstudio.com/items?itemName=Google.google-antigravity) are presence evidence, not permission to run undocumented executables. Antigravity quota reads require the official CLI.
+- Core tests cover the observed schema, missing dates, zero/unknown/count-only limits, stale retention, independent presence, colors, resource presence and synthetic owned CLI success/cancellation. Codex reset-card, TPS and existing source tests run unchanged.
+- Both original theme variants of each provider's official logo are embedded. The Windows smoke renders both Antigravity and Codex cards in the original production painter, including the healthy/warning/depleted colors.
+- The Windows native UI/Explorer lifecycle must still be checked on a real unelevated Windows desktop. The hosted CI runner performs account-free smoke tests; no live reset card consumption, purchases, sign-in manipulation, or network-policy bypass is performed.

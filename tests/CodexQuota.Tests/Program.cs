@@ -9,12 +9,19 @@ using CodexQuota.Core;
 
 if (args.Length == 1 && args[0] == "app-server") return await FakeAppServer.RunAsync();
 if (args.Length == 1 && args[0] == "--read") return await FakeReadOnlyQuotaReader.RunAsync();
+if (args.SequenceEqual(new[] { "usage", "--json" }))
+{
+    if (Environment.GetEnvironmentVariable("CODEX_QUOTA_TEST_AGY_SLOW") == "1") await Task.Delay(TimeSpan.FromSeconds(30));
+    Console.WriteLine(AntigravityTests.Fixture);
+    return 0;
+}
 
 // Dependency-free integration tests. No network, real CLI, login, or account is used.
 // Each JSON-RPC peer communicates over a pair of asynchronous in-memory streams.
 var tests = new List<(string Name, Func<Task> Run)>();
 void Test(string name, Action body) => tests.Add((name, () => { body(); return Task.CompletedTask; }));
 void AsyncTest(string name, Func<Task> body) => tests.Add((name, body));
+AntigravityTests.Register(Test, AsyncTest);
 AutoResetPreferenceTests.Register(Test);
 AutoResetWakeScheduleTests.Register(Test);
 AutoResetSourceIntegrationTests.Register(AsyncTest);

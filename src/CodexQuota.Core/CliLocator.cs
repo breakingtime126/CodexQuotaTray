@@ -37,6 +37,33 @@ public static class CliLocator
         SingleCandidate(Discover(QuotaDataSource.Cli, explicitPath, () => pathValue, () => applicationData,
             windows, desktopPackageRoots, vsCodeExtensionRoots));
 
+    // Installation evidence is deliberately cheaper than Desktop runtime verification.
+    // A failed backend read or a version/signature mismatch is not an uninstall.
+    public static bool? ProbeInstalled(string? explicitPath = null)
+    {
+        bool uncertain = false;
+        try
+        {
+            if (IsWindows && GetDesktopPackageNames().Length > 0) return true;
+        }
+        catch (Exception) { uncertain = true; }
+        try
+        {
+            if (IsWindows && GetVsCodeExtensionRoots().Any(root =>
+                ExtensionDirectories(root).Any(directory => ExtensionVersion(directory) is not null))) return true;
+        }
+        catch (Exception) { uncertain = true; }
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath)) return true;
+            var cli = Discover(QuotaDataSource.Cli);
+            if (cli.Candidate is not null) return true;
+            uncertain |= (cli.Exclusions & (SourceBackendExclusion.Inaccessible | SourceBackendExclusion.ProviderUnavailable)) != 0;
+        }
+        catch (Exception) { uncertain = true; }
+        return uncertain ? (bool?)null : false;
+    }
+
     private static IEnumerable<CliCandidate> SingleCandidate(SourceBackendDiscovery discovery)
     {
         if (discovery.Candidate is { } candidate) yield return candidate;
