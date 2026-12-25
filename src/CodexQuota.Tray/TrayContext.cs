@@ -570,7 +570,7 @@ internal sealed class TrayContext : ApplicationContext
         if (_exiting) return;
         var enable = !_autoReset.Enabled;
         if (enable && MessageBox.Show(
-            "开启后，将在免费获得的重置卡到期前 10 分钟，按服务端当前资格自动尝试使用。\n" +
+            "开启后，将在周额度 ≤1% 或免费重置卡到期前 10 分钟，按服务端当前资格自动尝试使用。\n" +
             "不会购买付费额度或重置卡；离线、休眠、限流或资格不符时可能无法使用。\n是否开启？",
             "自动使用免费重置卡", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -648,8 +648,8 @@ internal sealed class TrayContext : ApplicationContext
             if (speedView != _speedView) { _speedView = speedView; _hoverState = null; }
         }
         _autoResetItem.Checked = _autoReset.Enabled;
-        _autoResetItem.ToolTipText = "在重置卡到期前 10 分钟自动尝试使用。\n" + AutoResetStatusText + "\n" + _autoResetPreference.Explanation +
-            "\n仅自动尝试免费获得且即将到期的重置卡；最终资格由服务端决定，不购买付费额度。";
+        _autoResetItem.ToolTipText = "周额度 ≤1% 或重置卡到期前 10 分钟自动尝试使用。\n" + AutoResetStatusText + "\n" + _autoResetPreference.Explanation +
+            "\n仅自动尝试免费获得且未到期的重置卡；最终资格由服务端决定，不购买付费额度。";
         _autoResetItem.AccessibleDescription = _autoResetItem.ToolTipText;
         var displayState = QuotaDisplayState();
         var isRetained = !ReferenceEquals(displayState, _state);
@@ -767,7 +767,7 @@ internal sealed class TrayContext : ApplicationContext
         var text = $"CodexQuotaTray {version}\r\n" +
             $"设置状态：{_sourcePreference.Explanation}\r\n已保存来源：{_sourcePreference.PersistedSourceDescription}\r\n{_sourcePreference.ToSafeLogCode()}\r\n" +
             "主题设置：" + _themePreference.Explanation + "\r\n" + _themePreference.ToSafeLogCode() + "\r\n" +
-            "自动使用免费重置卡（到期前 10 分钟）：" + AutoResetStatusText + "\r\n" + _autoResetPreference.Explanation + "\r\n" +
+            "自动使用免费重置卡（周额度 ≤1% 或到期前 10 分钟）：" + AutoResetStatusText + "\r\n" + _autoResetPreference.Explanation + "\r\n" +
             _autoResetPreference.ToSafeLogCode() + "\r\n" +
             _visibilityDiagnostic + "\r\n" + _visibilityExplanation + "\r\n" +
             SourceReadDiagnosticText.Format(snapshot) +

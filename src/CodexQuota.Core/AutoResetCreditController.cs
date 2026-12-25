@@ -3,12 +3,13 @@ using System.Text.Json;
 
 namespace CodexQuota.Core;
 
-/// <summary>Opt-in expiry policy. Runs inside the existing short-lived official app-server
+/// <summary>Automatic expiry and low-weekly-quota policy. Runs inside the existing short-lived official app-server
 /// session, never reads credentials, starts a turn, buys credits, or selects an arbitrary card.</summary>
 public sealed class AutoResetCreditController
 {
     public static readonly TimeSpan LeadTime = TimeSpan.FromMinutes(10);
     internal const int MaximumSends = 3;
+    internal const double LowWeeklyRemainingPercent = 1;
     private readonly AutoResetCreditStore _store;
     private readonly Func<DateTimeOffset> _now;
     private int _enabled, _running, _unsupported;
@@ -28,7 +29,7 @@ public sealed class AutoResetCreditController
         {
             Interlocked.Exchange(ref _enabled, value ? 1 : 0);
             if (!value) Interlocked.Exchange(ref _unsupported, 0);
-            SetStatus(value ? "等待到期前 10 分钟；仅使用服务允许重置的卡" : "已关闭");
+            SetStatus(value ? "等待周额度 ≤1% 或到期前 10 分钟；仅使用服务允许重置的卡" : "已关闭");
         }
     }
     public string StatusText => Volatile.Read(ref _status);
@@ -77,6 +78,12 @@ public sealed class AutoResetCreditController
             }
             if (selected is null)
             {
+                // Rearm the low-weekly trigger only on a fresh, recovered weekly reading.
+                if (account is not null && WeeklyRecovered(initialSnapshot, _now()) && _store.ReadLowWeeklyEpisode(account))
+                {
+                    using var recoveryLease = _store.Acquire();
+                    _store.ClearLowWeeklyEpisode(account);
+                }
                 // Restore the unresolved-operation warning after restart even if no due card
                 // remains. This is a bounded read, never a mutation or a directory scan.
                 if (account is not null && _store.ReadPending(account) is { } pendingId &&
@@ -112,6 +119,8 @@ public sealed class AutoResetCreditController
                 Emit(trace, AutoResetStage.FallbackMatched);
             }
             using var lease = _store.Acquire();
+            if (WeeklyRecovered(initialSnapshot, _now())) _store.ClearLowWeeklyEpisode(account);
+            var lowWeeklyEpisode = _store.ReadLowWeeklyEpisode(account);
             var identity = AutoResetCreditStore.Identity(account, selected.Id!);
             ResetCreditAttempt? prior = null;
             var pendingIdentity = _store.ReadPending(account);
@@ -130,6 +139,13 @@ public sealed class AutoResetCreditController
             }
             if (prior is null)
             {
+                // Do not spend a second card merely because the same low reading persists.
+                // Expiry is independent, and a pending request above keeps its original key.
+                if (lowWeeklyEpisode)
+                {
+                    candidates = candidates.Where(card => InWindow(card, _now())).ToArray();
+                    if (candidates.Length == 0) return initialSnapshot;
+                }
                 // Known terminal cards cannot monopolize another card with the same expiry.
                 foreach (var candidate in candidates)
                 {
@@ -183,15 +199,16 @@ public sealed class AutoResetCreditController
             { SetStatus("重置卡期限已变化，已停止自动使用"); return fresh; }
             token.ThrowIfCancellationRequested();
             var now = _now();
-            if (!InWindow(current, now) || !Enabled) return fresh;
+            if (!Eligible(current, fresh, now) || !Enabled) return fresh;
             var attempt = new ResetCreditAttempt(1, prior?.Key ?? Guid.NewGuid().ToString("D"),
                 expires, now.ToUnixTimeSeconds(), (prior?.Sends ?? 0) + 1, "pending")
             { LastAttemptMilliseconds = now.ToUnixTimeMilliseconds() };
             _store.Save(identity, attempt); // Durable before the first byte of a mutation request.
             _store.SavePending(account, identity);
+            if (WeeklyLow(fresh, now)) _store.SaveLowWeeklyEpisode(account);
             Emit(trace, AutoResetStage.AttemptSaved, attempt.Sends);
             token.ThrowIfCancellationRequested();
-            if (!Enabled || !InWindow(current, _now())) return fresh;
+            if (!Enabled || !Eligible(current, fresh, _now())) return fresh;
             var outcome = "pending";
             RpcException? rateLimitedFailure = null;
             try
@@ -257,6 +274,8 @@ public sealed class AutoResetCreditController
                 SetStatus("服务限制使用请求，暂停 5 分钟；结果待核对");
                 throw rateLimitedFailure; // Preserve the existing shared-provider cooldown policy.
             }
+            if (saved && Account(reconciled) == account && WeeklyRecovered(reconciled, _now()))
+                _store.ClearLowWeeklyEpisode(account);
             if (saved) SetStatus(OutcomeText(outcome));
             return reconciled;
         }
@@ -302,6 +321,20 @@ public sealed class AutoResetCreditController
     private static string? Account(JsonElement snapshot) => ReadIdentifier(snapshot, "accountId");
     private static bool InWindow(ResetCard card, DateTimeOffset now) => card.ExpiresAt is { } at &&
         at - now <= LeadTime && now < at;
+    private static QuotaWindow? FreshWeekly(JsonElement snapshot, DateTimeOffset now)
+    {
+        var selection = QuotaParser.ReadSelection(snapshot);
+        if (!selection.IsValid) return null;
+        var weekly = selection.AvailableWindows.Where(window => window.WindowMinutes == QuotaParser.WeeklyMinutes).ToArray();
+        // An elapsed reset time or duplicate weekly windows do not establish current quota.
+        return weekly.Length == 1 && (weekly[0].ResetsAt is not { } reset || now < reset) ? weekly[0] : null;
+    }
+    private static bool WeeklyLow(JsonElement snapshot, DateTimeOffset now) =>
+        FreshWeekly(snapshot, now) is { RemainingPercent: <= LowWeeklyRemainingPercent };
+    private static bool WeeklyRecovered(JsonElement snapshot, DateTimeOffset now) =>
+        FreshWeekly(snapshot, now) is { RemainingPercent: > LowWeeklyRemainingPercent };
+    private static bool Eligible(ResetCard card, JsonElement snapshot, DateTimeOffset now) =>
+        card.ExpiresAt is { } expires && now < expires && (InWindow(card, now) || WeeklyLow(snapshot, now));
     private static IEnumerable<ResetCard> Candidates(JsonElement snapshot, DateTimeOffset now)
     {
         var selection = QuotaParser.ReadSelection(snapshot);
@@ -318,7 +351,7 @@ public sealed class AutoResetCreditController
                     id.ValueKind == JsonValueKind.String && id.GetString() is { } value && !seen.Add(value)) duplicates.Add(value);
         }
         return cards.Status != ResetCardDataStatus.Details ? Array.Empty<ResetCard>() : cards.Cards
-            .Where(card => card.Id is { Length: > 0 and <= 1024 } && !duplicates.Contains(card.Id) && card.ExpiryKind == ResetCardExpiryKind.Date && InWindow(card, now))
+            .Where(card => card.Id is { Length: > 0 and <= 1024 } && !duplicates.Contains(card.Id) && card.ExpiryKind == ResetCardExpiryKind.Date && Eligible(card, snapshot, now))
             .OrderBy(card => card.ExpiresAt).ThenBy(card => card.Id, StringComparer.Ordinal);
     }
     private static string ReadOutcome(JsonElement response) => response.ValueKind == JsonValueKind.Object &&
@@ -326,7 +359,7 @@ public sealed class AutoResetCreditController
         value.GetString() is "reset" or "alreadyRedeemed" or "nothingToReset" or "noCredit" ? value.GetString()! : "pending";
     private static string OutcomeText(string state) => state switch
     {
-        "reset" => "已自动使用到期重置卡",
+        "reset" => "已自动使用重置卡",
         "alreadyRedeemed" => "这次操作已使用重置卡，未重复扣卡",
         "nothingToReset" => "服务判断当前无需重置，本卡不再自动重试",
         "noCredit" => "服务未找到可用卡，本卡不再自动重试",

@@ -31,6 +31,101 @@ static class AutoResetCreditTests
                 Check.Equal(expected * 3, h.Calls.Count);
             });
 
+        foreach (var used in new[] { "98", "98.5", "99", "99.5", "100" })
+            asyncTest("auto reset: weekly actual threshold at used " + used, async () =>
+            {
+                using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot(used) };
+                await h.Run();
+                Check.Equal(used is "99" or "99.5" or "100" ? 1 : 0, h.Mutations.Count);
+            });
+
+        asyncTest("auto reset: exhausted five-hour quota alone does not trigger", async () =>
+        {
+            using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = Snapshot(usedPercent: 100) };
+            await h.Run();
+            Check.Equal(0, h.Mutations.Count);
+            h.Snapshot = WeeklySnapshot("90", fiveHourUsed: "100");
+            await h.Run();
+            Check.Equal(0, h.Mutations.Count);
+            h.Snapshot = WeeklySnapshot("99", fiveHourUsed: "0");
+            await h.Run();
+            Check.Equal(1, h.Mutations.Count);
+        });
+
+        asyncTest("auto reset: disabled switch still blocks low weekly trigger", async () =>
+        {
+            using var h = new Harness(enabled: false) { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot("100") };
+            await h.Run();
+            Check.Equal(0, h.Calls.Count);
+            Check.False(Directory.Exists(h.Path));
+        });
+
+        asyncTest("auto reset: no expired or unknown expiry credit for low weekly quota", async () =>
+        {
+            using var h = new Harness { Now = Expiry.AddHours(-1) };
+            h.Snapshot = WeeklySnapshot("100", Card("expired", h.Now.AddSeconds(-1).ToUnixTimeSeconds().ToString()) + "," + Card("unknown", "null"));
+            await h.Run();
+            Check.Equal(0, h.Calls.Count);
+        });
+
+        asyncTest("auto reset: fresh weekly recovery cancels early consumption", async () =>
+        {
+            using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot("99") };
+            h.OnRead = _ => Task.FromResult(WeeklySnapshot("98"));
+            await h.Run();
+            Check.Equal(0, h.Mutations.Count);
+        });
+
+        asyncTest("auto reset: expired weekly window is not low-quota evidence", async () =>
+        {
+            using var h = new Harness { Now = Expiry.AddHours(-1) };
+            h.Snapshot = WeeklySnapshot("100", resetsAt: h.Now.AddSeconds(-1).ToUnixTimeSeconds());
+            await h.Run();
+            Check.Equal(0, h.Mutations.Count);
+        });
+
+        asyncTest("auto reset: one early card per sustained low weekly episode across restart", async () =>
+        {
+            var rows = Card("first") + "," + Card("second", Expiry.AddMinutes(5).ToUnixTimeSeconds().ToString());
+            using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot("99", rows) };
+            await h.Run();
+            Check.Equal("first", h.Mutations.Single().GetProperty("creditId").GetString());
+            h.Restart();
+            h.Snapshot = WeeklySnapshot("100", Card("second", Expiry.AddMinutes(5).ToUnixTimeSeconds().ToString()));
+            await h.Run();
+            Check.Equal(1, h.Mutations.Count);
+            h.Snapshot = WeeklySnapshot("98");
+            await h.Run();
+            h.Snapshot = WeeklySnapshot("99", Card("second", Expiry.AddMinutes(5).ToUnixTimeSeconds().ToString()));
+            await h.Run();
+            Check.Equal(2, h.Mutations.Count);
+            Check.Equal("second", h.Mutations.Last().GetProperty("creditId").GetString());
+        });
+
+        asyncTest("auto reset: expiry remains independent during a low weekly episode", async () =>
+        {
+            var rows = Card("first") + "," + Card("second", Expiry.AddMinutes(5).ToUnixTimeSeconds().ToString());
+            using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot("99", rows) };
+            await h.Run();
+            h.Now = Expiry.AddMinutes(-4);
+            await h.Run();
+            Check.Equal(2, h.Mutations.Count);
+        });
+
+        asyncTest("auto reset: early pending operation retries original key", async () =>
+        {
+            using var h = new Harness { Now = Expiry.AddHours(-1), Snapshot = WeeklySnapshot("99") };
+            h.OnConsume = (_, _) => throw new TimeoutException();
+            await h.Run();
+            h.Now = h.Now.AddSeconds(31);
+            h.Restart();
+            h.OnConsume = null;
+            await h.Run();
+            Check.Equal(2, h.Mutations.Count);
+            Check.Equal(h.Mutations[0].GetProperty("idempotencyKey").GetString(),
+                h.Mutations[1].GetProperty("idempotencyKey").GetString());
+        });
+
         test("auto reset: scheduling preserves seconds and absolute timezone", () =>
         {
             using var h = new Harness();
@@ -528,6 +623,16 @@ static class AutoResetCreditTests
         rows ??= Card("credit");
         var actualCount = count ?? Json("[" + rows + "]").GetArrayLength();
         return Json("{\"accountId\":" + accountJson + ",\"rateLimits\":{\"primary\":{\"usedPercent\":" + usedPercent + ",\"windowDurationMins\":300}},\"rateLimitResetCredits\":{\"availableCount\":" + actualCount + ",\"credits\":[" + rows + "]}}");
+    }
+
+    private static JsonElement WeeklySnapshot(string used, string? rows = null, string? fiveHourUsed = null, long? resetsAt = null)
+    {
+        rows ??= Card("credit");
+        var weekly = "{\"usedPercent\":" + used + ",\"windowDurationMins\":10080" +
+            (resetsAt is { } at ? ",\"resetsAt\":" + at.ToString(System.Globalization.CultureInfo.InvariantCulture) : "") + "}";
+        var fiveHour = fiveHourUsed is null ? "" : ",\"secondary\":{\"usedPercent\":" + fiveHourUsed + ",\"windowDurationMins\":300}";
+        return Json("{\"accountId\":\"account\",\"rateLimits\":{\"primary\":" + weekly + fiveHour +
+            "},\"rateLimitResetCredits\":{\"availableCount\":" + Json("[" + rows + "]").GetArrayLength() + ",\"credits\":[" + rows + "]}}");
     }
 
     private sealed class Harness : IDisposable

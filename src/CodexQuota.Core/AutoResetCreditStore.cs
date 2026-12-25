@@ -67,6 +67,27 @@ internal sealed class AutoResetCreditStore
     internal void ClearPending(string account) => File.Delete(
         Path.Combine(_directory, "account-" + Identity(account, "") + ".json"));
 
+    // Persist the low-weekly episode across restarts; never logs the account ID.
+    // Caller holds the same operation lock used for card redemption.
+    internal bool ReadLowWeeklyEpisode(string account)
+    {
+        try
+        {
+            using var file = new FileStream(LowWeeklyPath(account), FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length > 32 || !JsonSerializer.Deserialize<bool>(file))
+                throw new InvalidDataException("Invalid low weekly episode.");
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal void SaveLowWeeklyEpisode(string account) =>
+        WriteAtomic(LowWeeklyPath(account), JsonSerializer.SerializeToUtf8Bytes(true));
+    internal void ClearLowWeeklyEpisode(string account) => File.Delete(LowWeeklyPath(account));
+    private string LowWeeklyPath(string account) =>
+        Path.Combine(_directory, "low-weekly-" + Identity(account, "") + ".json");
+
     internal void Save(string identity, ResetCreditAttempt attempt) => WriteAtomic(
         Path.Combine(_directory, identity + ".json"), JsonSerializer.SerializeToUtf8Bytes(attempt));
 
