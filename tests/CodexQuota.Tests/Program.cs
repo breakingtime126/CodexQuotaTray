@@ -23,6 +23,7 @@ void Test(string name, Action body) => tests.Add((name, () => { body(); return T
 void AsyncTest(string name, Func<Task> body) => tests.Add((name, body));
 AntigravityTests.Register(Test, AsyncTest);
 AntigravityInstallTests.Register(Test, AsyncTest);
+TrayPinTests.Register(Test);
 AutoResetPreferenceTests.Register(Test);
 AutoResetWakeScheduleTests.Register(Test);
 AutoResetSourceIntegrationTests.Register(AsyncTest);

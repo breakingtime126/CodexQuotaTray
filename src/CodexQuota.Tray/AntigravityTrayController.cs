@@ -5,7 +5,7 @@ namespace CodexQuota.Tray;
 /// <summary>Owns the second native icon, its own read cadence and local state. Never touches Codex quota or reset cards.</summary>
 internal sealed class AntigravityTrayController : IDisposable
 {
-    private readonly NativeTrayIcon _tray = new(new Guid("21383da8-cae7-4763-9522-74f2d4d63eaf"));
+    private readonly NativeTrayIcon _tray = new(TrayPinPolicy.Antigravity);
     private readonly TrayContextMenuStrip _menu;
     private readonly ToolStripMenuItem _refresh = new("立即刷新");
     private readonly ToolStripMenuItem _theme = new("主题");
@@ -20,10 +20,10 @@ internal sealed class AntigravityTrayController : IDisposable
     private readonly Action<bool?> _codexPresence;
     private readonly Func<ThemePreference> _getTheme;
     private readonly ToolStripMenuItem _sharedStartup, _sharedAutoUpdate, _sharedCheckUpdate;
-    private Task _work = Task.CompletedTask, _visibility = Task.CompletedTask, _codexProbe = Task.CompletedTask;
+    private Task _work = Task.CompletedTask, _codexProbe = Task.CompletedTask;
     private HarnessPresence _presence;
     private bool _present => _presence.Present;
-    private bool _stopping, _disposed, _visibilityAttempted, _cleanupBlocked;
+    private bool _stopping, _disposed, _cleanupBlocked;
     private string? _cliPath;
     private AntigravityDisplayState _display = new(AntigravityReadStatus.MissingCli);
     private DateTimeOffset? _lastAttempt;
@@ -93,6 +93,7 @@ internal sealed class AntigravityTrayController : IDisposable
     }
 
     public bool IsReady => _tray.TryGetVisibilityIdentity(out _, out _);
+    internal TrayPinTarget? PinTarget => _tray.PinTarget;
     public Rectangle WorkArea => _tray.UpdateWorkArea();
     public void HideHover() => _tray.HideHover();
     public string Diagnostic => "Antigravity（独立只读来源）：present=" + _present +
@@ -157,7 +158,6 @@ internal sealed class AntigravityTrayController : IDisposable
             if (!_tray.Visible)
             {
                 _tray.Visible = true;
-                if (!_visibilityAttempted) { _visibilityAttempted = true; _visibility = TryVisibilityAsync(token); }
             }
             if (detected.CanInstall && _cliPath is null && !_cleanupBlocked &&
                 DateTimeOffset.UtcNow >= _installRetryAfter)
@@ -241,17 +241,6 @@ internal sealed class AntigravityTrayController : IDisposable
         }
     }
 
-    private async Task TryVisibilityAsync(CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(500, token);
-            if (!_stopping && _tray.TryGetVisibilityIdentity(out var window, out var id))
-                await TrayVisibilityClient.TryMakeVisibleAsync(window, id, token);
-        }
-        catch (Exception) { /* The OS controls final taskbar placement. */ }
-    }
-
     public void RefreshTheme()
     {
         if (_stopping) return;
@@ -300,7 +289,6 @@ internal sealed class AntigravityTrayController : IDisposable
         _stop.Cancel();
         _tray.Visible = false;
         await Task.WhenAny(Task.WhenAll(_work, _codexProbe), Task.Delay(27000));
-        await Task.WhenAny(_visibility, Task.Delay(7000));
     }
 
     public void Dispose()

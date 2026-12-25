@@ -7,7 +7,12 @@ internal static class Program
     {
         // Dispatch before WinForms, startup settings, and singleton handoff. Helpers have no UI.
         if (UpdateTransaction.TryRun(args)) return;
-        if (TrayVisibilityHelper.TryRun(args)) return;
+        if (TrayPinSettingsHelper.TryRun(args)) return;
+        if (CodexQuota.Core.TrayVisibilityProtocol.IsHelperInvocation(args))
+        {
+            Environment.ExitCode = CodexQuota.Core.TrayVisibilityProtocol.ExitCode(CodexQuota.Core.TrayVisibilityStatus.UnsupportedPlatform);
+            return;
+        }
         string? healthDirectory = null, healthNonce = null;
         if (args.Length >= 3 && args[0] == "--update-health")
         {

@@ -8,7 +8,7 @@ public enum TrayVisibilityStatus
     PreferenceRequested, AlreadyAlways, UserHidden, UnknownPreference, NoMatchingIcon,
     AmbiguousIdentity, EnumerationLimit, UnsupportedPlatform, InvalidRequest, ParentUnavailable,
     ComUnavailable, EnumerationFailed, PreferenceFailed, HelperTimedOut, Cancelled,
-    HelperStartFailed, HelperCrashed, CleanupUnconfirmed
+    HelperStartFailed, HelperCrashed, CleanupUnconfirmed, PinnedVerified, AlreadyVisible, SettingsInUse, SettingsUnavailable, PinNotVerified, VersionAlreadyChecked, SettingsCloseUnconfirmed
 }
 
 /// <summary>Closed diagnostics only: never contains icon names, executable paths or COM exception text.</summary>
@@ -26,6 +26,13 @@ public sealed record TrayVisibilityResult(TrayVisibilityStatus Status, int? Nati
         TrayVisibilityStatus.UserHidden => "检测到手动隐藏设置，已保留。可在 Windows 任务栏设置中调整。",
         TrayVisibilityStatus.UnknownPreference => "无法确认本图标的显示偏好，未作更改。请在 Windows 任务栏设置中调整。",
         TrayVisibilityStatus.UnsupportedPlatform => "此实验功能仅支持 Windows 10。请在 Windows 任务栏设置中调整。",
+        TrayVisibilityStatus.PinnedVerified => "已通过 Windows 系统设置确认图标常显。",
+        TrayVisibilityStatus.AlreadyVisible => "图标已显示在任务栏，无需打开设置。",
+        TrayVisibilityStatus.VersionAlreadyChecked => "当前版本已检查图标位置，不重复调整。",
+        TrayVisibilityStatus.SettingsInUse => "用户已打开系统设置，未干预。",
+        TrayVisibilityStatus.SettingsUnavailable => "未找到可安全操作的系统设置页面，已跳过。",
+        TrayVisibilityStatus.SettingsCloseUnconfirmed => "图标已常显，但未确认此次打开的设置窗口已关闭。",
+        TrayVisibilityStatus.PinNotVerified => "未能确认图标已移出折叠区；请在任务栏设置中调整。",
         TrayVisibilityStatus.Cancelled => "尝试已取消。",
         TrayVisibilityStatus.HelperTimedOut => "系统响应超时，已结束本次尝试。请在 Windows 任务栏设置中调整。",
         TrayVisibilityStatus.CleanupUnconfirmed => "无法确认辅助进程已退出，本次运行不再自动尝试。请在 Windows 任务栏设置中调整。",
@@ -64,7 +71,7 @@ public static class TrayVisibilityProtocol
     public static TrayVisibilityResult FromExitCode(int exitCode)
     {
         var value = exitCode - ExitBase;
-        return value >= 0 && value <= (int)TrayVisibilityStatus.CleanupUnconfirmed
+        return value >= 0 && value <= (int)TrayVisibilityStatus.SettingsCloseUnconfirmed
             ? new TrayVisibilityResult((TrayVisibilityStatus)value)
             : new TrayVisibilityResult(TrayVisibilityStatus.HelperCrashed, exitCode);
     }

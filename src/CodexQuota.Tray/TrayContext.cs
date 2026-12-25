@@ -28,9 +28,8 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ToolStripMenuItem _sourceWarning = new("数据来源设置有提示…") { Visible = false };
     private readonly Dictionary<QuotaDataSource, ToolStripMenuItem> _sourceItems = new();
     private Task _visibilityTask = Task.CompletedTask;
-    private bool _visibilityAttempted;
     private string _visibilityDiagnostic = "trayVisibility status=NotAttempted";
-    private string _visibilityExplanation = "启动时仅尝试一次；未生效时可从托盘箭头中手动拖出。";
+    private string _visibilityExplanation = "Windows 10 首次运行及升级后检查一次；已常显的图标不会打开设置。";
     private readonly ToolStripMenuItem _startup = new("开机启动") { CheckOnClick = false };
     private readonly ToolStripMenuItem _startupWarning = new("开机启动设置有提示…") { Visible = false };
     private readonly StartupManager _startupManager;
@@ -208,6 +207,7 @@ internal sealed class TrayContext : ApplicationContext
             () => _themePreference.Preference, SelectTheme, _startup, _updates.AutomaticItem, _updates.CheckItem,
             owner => ShowConnectionDiagnostics(owner), CloseAsync, _tray.HideHover);
         _tray.HoverEntered += (_, _) => _antigravity.HideHover();
+        _visibilityTask = AttemptTrayVisibilityAsync();
     }
 
     private void ApplyCodexPresence(bool? detected)
@@ -229,7 +229,6 @@ internal sealed class TrayContext : ApplicationContext
         _quotaPresentation.Clear(); _state = QuotaState.Initial; _hoverState = null;
         Render();
         _tray.Visible = true;
-        _visibilityTask = AttemptTrayVisibilityAsync();
         if (_speedTask.IsCompleted) _speedTimer.Start();
         if (_resetTask.IsCompleted) _resetTimer.Start();
         BeginRefresh();
@@ -574,19 +573,11 @@ internal sealed class TrayContext : ApplicationContext
 
     private async Task AttemptTrayVisibilityAsync()
     {
-        if (_visibilityAttempted) return;
-        _visibilityAttempted = true; // One startup attempt; never rearmed by refresh or Explorer restart.
         try
         {
-            await Task.Delay(500, _stop.Token); // One bounded settling delay, no polling.
-            if (_exiting) return;
-            if (!_tray.TryGetVisibilityIdentity(out var window, out var iconId))
-            {
-                _visibilityDiagnostic = "trayVisibility status=IconUnavailable";
-                return;
-            }
-            _visibilityDiagnostic = "trayVisibility status=Attempting";
-            var result = await TrayVisibilityClient.TryMakeVisibleAsync(window, iconId, _stop.Token);
+            var result = await TrayPinStartup.RunAsync(
+                () => new[] { _tray.PinTarget, _antigravity.PinTarget },
+                _stop.Token);
             if (_exiting) return;
             _visibilityDiagnostic = result.ToSafeLogCode();
             _visibilityExplanation = result.Explanation;
@@ -594,7 +585,6 @@ internal sealed class TrayContext : ApplicationContext
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception)
         {
-            // Silent failure: never expose native messages, paths or other icon metadata.
             if (!_exiting) _visibilityDiagnostic = "trayVisibility status=UnexpectedFailure";
         }
     }

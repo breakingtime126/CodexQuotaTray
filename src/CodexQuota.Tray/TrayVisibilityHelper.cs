@@ -82,9 +82,8 @@ public static class TrayVisibilityHelper
             if (deadline.ElapsedMilliseconds >= 3000) return TrayVisibilityStatus.HelperTimedOut;
             if (TrayVisibilityNative.Wait(parent, 0) || !TrayVisibilityNative.IsOwnTrayWindow(window, (uint)request.ParentProcessId))
                 return TrayVisibilityStatus.ParentUnavailable;
-            var item = callback.OwnedItem;
-            item.Preference = 2;
-            return tray.SetPreference(ref item) >= 0 ? TrayVisibilityStatus.PreferenceRequested : TrayVisibilityStatus.PreferenceFailed;
+            // Historical COM write path is retired; never call the undocumented SetPreference.
+            return TrayVisibilityStatus.PreferenceFailed;
         }
         finally
         {

@@ -16,7 +16,7 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
     private const uint DismissMenuMessage = 0x8002;
     private const uint MessageFlag = 0x01, IconFlag = 0x02, TipFlag = 0x04, GuidFlag = 0x20, ShowTipFlag = 0x80;
     private const uint AllFields = MessageFlag | IconFlag | TipFlag;
-    private static readonly Guid CodexIconGuid = new("c0da730b-8089-4679-9ce1-e44b70296f4b");
+    private static readonly Guid CodexIconGuid = TrayPinPolicy.Codex;
     private readonly Guid _iconGuid;
     private readonly uint _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 50 };
@@ -110,6 +110,9 @@ internal sealed class NativeTrayIcon : NativeWindow, IDisposable
         window = Handle; iconId = 1;
         return true;
     }
+
+    internal TrayPinTarget? PinTarget => !_sessionLocked && _registration.Identity == TrayIconIdentity.Guid &&
+        TryGetVisibilityIdentity(out var window, out _) ? new TrayPinTarget(window.ToInt64(), _iconGuid) : null;
 
     private NotifyIconData Data(TrayIconIdentity identity, uint fields = AllFields) => new()
     {

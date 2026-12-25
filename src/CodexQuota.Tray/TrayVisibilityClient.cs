@@ -13,15 +13,17 @@ namespace CodexQuota.Tray;
 #endif
 internal static class TrayVisibilityClient
 {
-    public static Task<TrayVisibilityResult> TryMakeVisibleAsync(IntPtr trayWindowHandle, uint iconId, CancellationToken cancellationToken) =>
+    public static Task<TrayVisibilityResult> TryPinAsync(IReadOnlyList<TrayPinTarget> targets, CancellationToken cancellationToken) =>
         Task.Run(async () =>
         {
             var deadline = Stopwatch.StartNew();
             if (cancellationToken.IsCancellationRequested) return new TrayVisibilityResult(TrayVisibilityStatus.Cancelled);
             if (!TrayVisibilityNative.IsSupportedWindows10()) return new TrayVisibilityResult(TrayVisibilityStatus.UnsupportedPlatform);
             var parent = TrayVisibilityNative.GetCurrentProcessId();
-            if (trayWindowHandle == IntPtr.Zero || iconId != TrayVisibilityProtocol.OwnIconId ||
-                !TrayVisibilityNative.IsOwnTrayWindow(trayWindowHandle, parent)) return new TrayVisibilityResult(TrayVisibilityStatus.InvalidRequest);
+            var arguments = TrayPinPolicy.Arguments(checked((int)parent), targets);
+            if (targets.Count is not (1 or 2) || targets.Select(t => t.Guid).Distinct().Count() != targets.Count ||
+                targets.Any(t => !TrayPinPolicy.IsKnown(t.Guid) || !TrayVisibilityNative.IsOwnTrayWindow(new IntPtr(t.Window), parent)))
+                return new TrayVisibilityResult(TrayVisibilityStatus.InvalidRequest);
             IsolatedChild? child = null;
             try
             {
@@ -30,10 +32,10 @@ internal static class TrayVisibilityClient
                     string.Equals(Path.GetFileName(path), "dotnet.exe", StringComparison.OrdinalIgnoreCase))
                     return new TrayVisibilityResult(TrayVisibilityStatus.HelperStartFailed);
                 child = new IsolatedChild();
-                child.Start(path, new TrayVisibilityRequest(checked((int)parent), trayWindowHandle.ToInt64(), iconId), cancellationToken, deadline);
+                child.Start(path, arguments, cancellationToken, deadline);
                 var owned = child;
-                child = null; // AwaitAsync now owns cleanup, including all cancellation/error paths.
-                return await TrayVisibilityIsolation.AwaitAsync(owned, TimeSpan.FromSeconds(5) - deadline.Elapsed, cancellationToken).ConfigureAwait(false);
+                child = null;
+                return await TrayVisibilityIsolation.AwaitAsync(owned, TimeSpan.FromSeconds(20) - deadline.Elapsed, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             { return StopAfterFailedStart(child, TrayVisibilityStatus.Cancelled); }
@@ -62,7 +64,7 @@ internal static class TrayVisibilityClient
     private sealed class IsolatedChild : ITrayVisibilityChild
     {
         private SafeKernelHandle? _job, _process;
-        public void Start(string executable, TrayVisibilityRequest request, CancellationToken token, Stopwatch deadline)
+        public void Start(string executable, string arguments, CancellationToken token, Stopwatch deadline)
         {
             IntPtr attributes = IntPtr.Zero, jobValue = IntPtr.Zero;
             var initialized = false;
@@ -93,7 +95,7 @@ internal static class TrayVisibilityClient
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 var startup = new Native.StartupInfoEx { AttributeList = attributes };
                 startup.StartupInfo.Size = Marshal.SizeOf<Native.StartupInfoEx>();
-                var command = new StringBuilder(StartupCommand.QuoteArgument(executable) + " " + TrayVisibilityProtocol.Arguments(request));
+                var command = new StringBuilder(StartupCommand.QuoteArgument(executable) + " " + arguments);
                 token.ThrowIfCancellationRequested();
                 if (deadline.ElapsedMilliseconds >= 5000) throw new TimeoutException();
                 if (!Native.CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, false,
