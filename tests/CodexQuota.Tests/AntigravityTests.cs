@@ -72,16 +72,20 @@ internal static class AntigravityTests
             FileAttributes Probe(string path, string? installed) => path == installed ? FileAttributes.Normal : throw new FileNotFoundException();
             var onlyCli = AntigravityLocator.Discover(local, null, path => Probe(path, cli));
             Check.Equal<bool?>(true, onlyCli.Present);
-            Check.Equal(cli, onlyCli.CliPath);
+            Check.Equal(cli, onlyCli.CliPath); Check.False(onlyCli.CanInstall);
             var onlyDesktop = AntigravityLocator.Discover(local, null, path => Probe(path, desktop));
-            Check.Equal<bool?>(true, onlyDesktop.Present); Check.Null(onlyDesktop.CliPath);
+            Check.Equal<bool?>(true, onlyDesktop.Present); Check.Null(onlyDesktop.CliPath); Check.True(onlyDesktop.CanInstall);
+            var inaccessibleCli = AntigravityLocator.Discover(local, null, path => path == cli
+                ? throw new UnauthorizedAccessException() : Probe(path, desktop));
+            Check.Equal<bool?>(true, inaccessibleCli.Present);
+            Check.False(inaccessibleCli.CanInstall);
             Check.Equal<bool?>(false, AntigravityLocator.Discover(local, null, path => Probe(path, null)).Present);
             var home = @"C:\Users\fixture";
             var extension = Path.Combine(home, ".vscode", "extensions", "google.google-antigravity-1.2.3");
             var onlyExtension = AntigravityLocator.Discover(local, null, path => Probe(path, Path.Combine(extension, "package.json")),
                 home, directoriesOf: (_, _) => new[] { extension });
             Check.Equal<bool?>(true, onlyExtension.Present);
-            Check.Null(onlyExtension.CliPath);
+            Check.Null(onlyExtension.CliPath); Check.True(onlyExtension.CanInstall);
             Check.Null(AntigravityLocator.Discover(local, null, _ => throw new UnauthorizedAccessException()).Present);
         });
         test("provider visibility: Codex only, Antigravity only, both, neither and temporary probe failure", () =>

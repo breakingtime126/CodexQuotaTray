@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace CodexQuota.Core;
 
-public enum AntigravityReadStatus { Ready, Connecting, NoQuota, MissingCli, Unavailable, Timeout, RateLimited, SignInRequired, Unsupported, CleanupUnconfirmed }
+public enum AntigravityReadStatus { Ready, Connecting, NoQuota, MissingCli, Unavailable, Timeout, RateLimited, SignInRequired, Unsupported, CleanupUnconfirmed, Installing }
 public sealed record AntigravityBucket(string Window, double? RemainingFraction, long? RemainingCount, DateTimeOffset? ResetsAt)
 {
     public int? Percent => RemainingFraction is { } fraction ? (int)Math.Floor(fraction * 100) : null;
@@ -35,6 +35,7 @@ public sealed record AntigravityReadResult(AntigravityReadStatus Status, Antigra
     {
         AntigravityReadStatus.Ready => "",
         AntigravityReadStatus.Connecting => "正在读取额度…",
+        AntigravityReadStatus.Installing => "正在安装官方 CLI…",
         AntigravityReadStatus.NoQuota => "当前账号未提供可显示的额度",
         AntigravityReadStatus.MissingCli => "已安装反重力，请安装或更新官方 agy CLI",
         AntigravityReadStatus.Timeout => "查询超时，稍后重试",
@@ -124,16 +125,30 @@ public static class AntigravityUsageParser
         Get(element, name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
 
-public sealed record AntigravityInstallation(bool? Present, string? CliPath);
+public sealed record AntigravityInstallation(bool? Present, string? CliPath, bool CanInstall = false);
 public static class AntigravityLocator
 {
     // The Windows installer uses LocalAppData/agy/bin. PATH also supports an explicitly installed CLI.
     // Never run a shell shim, an implicit current-directory command, or a network share.
     public static AntigravityInstallation Discover() => Discover(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        Environment.GetEnvironmentVariable("PATH"), File.GetAttributes,
+        CurrentPath(), File.GetAttributes,
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Directory.EnumerateDirectories);
+    private static string? CurrentPath()
+    {
+        // A desktop tray can run for days; new user installs update the registry PATH, not our inherited environment.
+        try
+        {
+            return string.Join(";", new[]
+            {
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User),
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine),
+                Environment.GetEnvironmentVariable("PATH")
+            }.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => Environment.ExpandEnvironmentVariables(value!)));
+        }
+        catch (Exception) { return Environment.GetEnvironmentVariable("PATH"); }
+    }
     internal static AntigravityInstallation Discover(string local, string? path, Func<string, FileAttributes> attributes,
         string? home = null, string? programFiles = null, Func<string, string, IEnumerable<string>>? directoriesOf = null)
     {
@@ -164,10 +179,10 @@ public static class AntigravityLocator
         }
         if (LocalRoot(local))
             foreach (var folder in new[] { "antigravity", "Antigravity App", "antigravity-app" })
-                if (Exists(Path.Combine(local, "Programs", folder, "Antigravity.exe"))) return new(true, null);
+                if (Exists(Path.Combine(local, "Programs", folder, "Antigravity.exe"))) return new(true, null, !unknown);
         if (programFiles is not null && LocalRoot(programFiles))
             foreach (var folder in new[] { "antigravity", "Antigravity App", "antigravity-app" })
-                if (Exists(Path.Combine(programFiles, folder, "Antigravity.exe"))) return new(true, null);
+                if (Exists(Path.Combine(programFiles, folder, "Antigravity.exe"))) return new(true, null, !unknown);
         // VS Code extension ID comes from the official marketplace: Google.google-antigravity.
         // This is presence evidence only, not permission to run a bundled binary or read credentials.
         if (home is not null && LocalRoot(home) && directoriesOf is not null)
@@ -186,7 +201,7 @@ public static class AntigravityLocator
                             if (version.EndsWith(platform, StringComparison.OrdinalIgnoreCase))
                                 version = version.Substring(0, version.Length - platform.Length);
                         if (Version.TryParse(version, out _) && Exists(Path.Combine(extension, "package.json")))
-                            return new(true, null);
+                            return new(true, null, !unknown);
                     }
                 }
                 catch (DirectoryNotFoundException) { }

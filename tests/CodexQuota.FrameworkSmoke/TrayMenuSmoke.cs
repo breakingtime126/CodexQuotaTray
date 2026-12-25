@@ -88,6 +88,16 @@ internal static class TrayMenuSmoke
             // 8% still fills more than x - (Shadow + Padding) logical pixels.
             Check(agCard.GetPixel(x, thirdBar).ToArgb() == HoverCardRenderer.ToneColor(HoverTone.Red, true, dark).ToArgb(),
                 "Antigravity depleted red " + mode);
+            var progress = new AntigravityInstallProgress(AntigravityInstallStage.Downloading, 102L * 1048576, 320L * 1048576);
+            var downloading = AntigravityHoverContent.Create(null, null, AntigravityReadStatus.Installing, sampleNow, progress);
+            var downloadSize = new Size(HoverCardLayout.PixelWidth(1), HoverCardLayout.PixelHeight(downloading, 1, 680));
+            using var downloadCard = HoverCardRenderer.Render(downloading, downloadSize, 1, 0,
+                darkMode: dark, textPainter: new NativeHoverTextPainter());
+            var progressY = (int)(HoverCardLayout.Shadow + HoverCardLayout.HeaderHeight + 30 + 24);
+            Check(downloadCard.GetPixel(x, progressY).ToArgb() == blue.ToArgb(), "Antigravity download progress bar " + mode);
+            Check(downloadCard.GetPixel(200, progressY).ToArgb() != blue.ToArgb(), "Antigravity unfilled download progress " + mode);
+            Check(downloadCard.Height == downloadSize.Height && downloading.AccessibleText.Contains("102.0 MiB"),
+                "Antigravity download progress layout and accessible text " + mode);
             var old = HoverCardModel.Create(QuotaState.Initial, sampleNow, OutputSpeedView.Create(null, sampleNow, pendingWork: true));
             using var codexCard = HoverCardRenderer.Render(old,
                 new Size(HoverCardLayout.PixelWidth(1), HoverCardLayout.PixelHeight(old, 1, 680)), 1, 0,

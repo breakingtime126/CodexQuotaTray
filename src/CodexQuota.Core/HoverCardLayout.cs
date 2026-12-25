@@ -26,7 +26,7 @@ public static class HoverCardLayout
     public const float AntigravityGroupHeight = 29, AntigravityBucketHeight = 63;
     public static float ContentHeight(HoverCardModel model) => model.Antigravity is { } ag
         ? HeaderHeight + ag.Groups.Sum(group => AntigravityGroupHeight + group.Buckets.Count * AntigravityBucketHeight) +
-            (model.Status.Length > 0 ? 30 : 0) + 32
+            (model.Status.Length > 0 ? 30 : 0) + (ag.Install?.Detail.Length > 0 ? 30 : 0) + 32
         : HeaderHeight +
         QuotasHeight(model) + ResetFeedHeight(model) + CardsHeaderHeight +
         model.Cards.Count * TicketHeight + (model.CardNote.Length > 0 ? 28 : 0) +

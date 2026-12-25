@@ -33,7 +33,7 @@
 
 - Windows 10 1903+ 或 Windows 11，x64。
 - .NET Framework 4.8；运行程序不需要安装 .NET 8 SDK。
-- 已安装并登录 Codex CLI、官方 VSCode 插件、Codex Desktop 或 Google Antigravity 中的至少一种。反重力读取需要支持 `agy usage --json` 的官方 CLI（已验证 1.5.32）；仅安装桌面端或官方 VS Code 插件时提示安装 CLI。
+- 已安装并登录 Codex CLI、官方 VSCode 插件、Codex Desktop 或 Google Antigravity 中的至少一种。反重力读取需要支持 `agy usage --json` 的官方 CLI（已验证 1.5.32）；仅检测到桌面端或官方 VS Code 插件且确认缺少 CLI 时，托盘会在后台从 Google 官方地址下载（当前 x64 约 320 MiB）、验证 SHA-512，并安装到标准用户目录及用户 PATH。无需管理员权限，不修改系统 PATH 或已有 CLI；反重力悬浮窗显示下载进度。未检测到反重力则不会下载。
 
 **首次使用**
 

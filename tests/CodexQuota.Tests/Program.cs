@@ -22,6 +22,7 @@ var tests = new List<(string Name, Func<Task> Run)>();
 void Test(string name, Action body) => tests.Add((name, () => { body(); return Task.CompletedTask; }));
 void AsyncTest(string name, Func<Task> body) => tests.Add((name, body));
 AntigravityTests.Register(Test, AsyncTest);
+AntigravityInstallTests.Register(Test, AsyncTest);
 AutoResetPreferenceTests.Register(Test);
 AutoResetWakeScheduleTests.Register(Test);
 AutoResetSourceIntegrationTests.Register(AsyncTest);

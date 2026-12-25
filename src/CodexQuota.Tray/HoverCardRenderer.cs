@@ -170,6 +170,23 @@ internal static class HoverCardRenderer
                 Text(model.Status, x, groupY + 2, textWidth, 26, 11, subdued);
                 groupY += 30;
             }
+            if (antigravity.Install is { Detail.Length: > 0 } download)
+            {
+                Text(download.Detail, x, groupY, textWidth, 20, 11, subdued, alignRight: true, number: true);
+                if (download.Percent is { } percent)
+                {
+                    var bar = new RectangleF(x, groupY + 22, textWidth, 5);
+                    using (var path = Rounded(bar, 2.5f))
+                    using (var track = new SolidBrush(trackColor)) g.FillPath(track, path);
+                    if (percent > 0)
+                    {
+                        using var path = Rounded(new RectangleF(x, bar.Y, textWidth * percent / 100f, 5), 2.5f);
+                        using var fill = new SolidBrush(blue);
+                        g.FillPath(fill, path);
+                    }
+                }
+                groupY += 30;
+            }
             Text(model.QuotaRefreshLabel, x, groupY + 4, textWidth, 24, 11, subdued, alignRight: true);
         }
         else

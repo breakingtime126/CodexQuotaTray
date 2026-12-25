@@ -33,6 +33,11 @@ internal sealed class AntigravityTrayController : IDisposable
     private DateTimeOffset _retryAfter = DateTimeOffset.MinValue;
     private long _elapsedMs;
     private int _failures;
+    private int _installFailures;
+    private bool _installing;
+    private DateTimeOffset _installRetryAfter = DateTimeOffset.MinValue;
+    private AntigravityInstallProgress? _installProgress;
+    private AntigravityInstallStage? _lastInstallStage;
     private Icon? _icon;
     private (int?, bool, int)? _rendered;
 
@@ -71,7 +76,7 @@ internal sealed class AntigravityTrayController : IDisposable
         {
             RefreshTheme();
             _refresh.Enabled = _work.IsCompleted && !_cleanupBlocked && _cliPath is not null && DateTimeOffset.UtcNow >= _retryAfter;
-            _refresh.Text = _work.IsCompleted ? "立即刷新" : "正在刷新…";
+            _refresh.Text = _installing ? "正在安装官方 CLI…" : _work.IsCompleted ? "立即刷新" : "正在刷新…";
             if (_cleanupBlocked) _refresh.Text = "查询清理未确认，请退出后重开";
             _startup.Enabled = startup.Enabled; _startup.Text = startup.Text; _startup.Checked = startup.Checked;
             _autoUpdate.Enabled = autoUpdate.Enabled; _autoUpdate.Checked = autoUpdate.Checked;
@@ -92,6 +97,7 @@ internal sealed class AntigravityTrayController : IDisposable
     public void HideHover() => _tray.HideHover();
     public string Diagnostic => "Antigravity（独立只读来源）：present=" + _present +
         " cliPresent=" + (_cliPath is not null) + " status=" + Status +
+        " installStage=" + (_lastInstallStage?.ToString() ?? "None") +
         " elapsedMs=" + _elapsedMs + " groups=" + (Snapshot?.Groups.Count ?? 0) +
         " lastAttemptUtc=" + (_lastAttempt?.ToString("O") ?? "none") +
         " lastSuccessUtc=" + (LastSuccess?.ToString("O") ?? "none");
@@ -128,6 +134,8 @@ internal sealed class AntigravityTrayController : IDisposable
             if (detected.Present == false)
             {
                 _cliPath = null;
+                _installProgress = null;
+                _installFailures = 0; _installRetryAfter = DateTimeOffset.MinValue;
                 _display = new(AntigravityReadStatus.MissingCli);
                 _tray.Visible = false;
                 return;
@@ -140,6 +148,7 @@ internal sealed class AntigravityTrayController : IDisposable
                     _display = new(detected.CliPath is null ? AntigravityReadStatus.MissingCli : AntigravityReadStatus.Connecting);
                 }
                 _cliPath = detected.CliPath;
+                if (_cliPath is not null) _installProgress = null;
             }
             // Unknown presence is not proof of uninstall. Do not launch an uncertain path.
             if (!_present) return;
@@ -149,6 +158,42 @@ internal sealed class AntigravityTrayController : IDisposable
             {
                 _tray.Visible = true;
                 if (!_visibilityAttempted) { _visibilityAttempted = true; _visibility = TryVisibilityAsync(token); }
+            }
+            if (detected.CanInstall && _cliPath is null && !_cleanupBlocked &&
+                DateTimeOffset.UtcNow >= _installRetryAfter)
+            {
+                _installing = true;
+                _display = new(AntigravityReadStatus.Installing);
+                _installProgress = new(AntigravityInstallStage.Preparing);
+                try { Render(); } catch (Exception) { }
+                var progress = new Progress<AntigravityInstallProgress>(value =>
+                {
+                    if (_stopping || !_installing) return;
+                    _lastInstallStage = value.Stage; _installProgress = value;
+                    try { Render(); } catch (Exception) { }
+                });
+                AntigravityInstallResult install;
+                try { install = await AntigravityCliInstaller.InstallAsync(progress, token); }
+                finally { _installing = false; }
+                if (_stopping) return;
+                _lastInstallStage = install.Stage;
+                if (install.CliPath is { } installed)
+                {
+                    _installProgress = null;
+                    _cliPath = installed;
+                    _installFailures = 0;
+                    _installRetryAfter = DateTimeOffset.MinValue;
+                    _display = new(AntigravityReadStatus.Connecting);
+                    _retryAfter = DateTimeOffset.MinValue;
+                }
+                else
+                {
+                    _installProgress = new(AntigravityInstallStage.Failed);
+                    _display = new(AntigravityReadStatus.MissingCli);
+                    _installFailures = Math.Min(4, _installFailures + 1);
+                    _installRetryAfter = DateTimeOffset.UtcNow.AddMinutes(15 * (1 << (_installFailures - 1)));
+                }
+                Render();
             }
             if (detected.Present != true || _cliPath is null || _cleanupBlocked ||
                 DateTimeOffset.UtcNow < _retryAfter) return;
@@ -241,7 +286,9 @@ internal sealed class AntigravityTrayController : IDisposable
             var previous = _icon; _icon = replacement; previous?.Dispose();
             _rendered = key;
         }
-        _tray.SetHoverContent(AntigravityHoverContent.Create(Snapshot, LastSuccess, Status, now));
+        _tray.SetHoverContent(AntigravityHoverContent.Create(Snapshot, LastSuccess, Status, now,
+            _installProgress ?? (_lastInstallStage == AntigravityInstallStage.SetupFailed && Status == AntigravityReadStatus.Ready
+                ? new AntigravityInstallProgress(AntigravityInstallStage.SetupFailed) : null)));
         _tray.EnsureVisible();
     }
 
