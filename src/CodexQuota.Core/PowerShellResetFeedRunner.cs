@@ -66,7 +66,7 @@ public sealed class PowerShellResetFeedRunner : IDisposable
             var lockPath = Path.Combine(_directory, ".reset-state.lock");
             RejectReparsePoint(lockPath);
             lockLease = await AcquireOutputLockAsync(lockPath, deadline.Token).ConfigureAwait(false);
-            var scriptPath = Path.Combine(_directory, "Fetch-ResetState-0.2.36.ps1");
+            var scriptPath = Path.Combine(_directory, "Fetch-ResetState-0.2.53.ps1");
             scriptLease = PrepareScript(scriptPath, _script());
             requestPath = Path.Combine(_directory, ".reset-request." + request.RequestId + ".json");
             var requestBytes = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, requestId = request.RequestId, etag = request.ETag });
@@ -83,10 +83,10 @@ public sealed class PowerShellResetFeedRunner : IDisposable
 
             deadline.Token.ThrowIfCancellationRequested();
             phase = ResetFeedFileFailure.LaunchFailed;
-            if (request.Source is not (ResetFeedSource.Mirror or ResetFeedSource.Upstream))
+            if (!Enum.IsDefined(typeof(ResetFeedSource), request.Source))
                 throw new ResetFeedFileException(ResetFeedFileFailure.OutputInvalid);
             var start = CreateStartInfo(pwsh, scriptPath, requestPath, request.RequestId, _directory);
-            start.Arguments += request.Source == ResetFeedSource.Upstream ? " -Source Upstream" : " -Source Mirror";
+            start.Arguments += " -Source " + request.Source;
             process = _processFactory(start);
             if (!process.Start()) throw new ResetFeedFileException(ResetFeedFileFailure.LaunchFailed);
             // Drain bounded chunks, discard all text. Neither stdout nor stderr is diagnostic input.

@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace CodexQuota.Core;
 
 /// <summary>Only public cache metadata crosses the local PowerShell boundary, never an arbitrary URL.</summary>
-public enum ResetFeedSource { Mirror, Upstream }
+public enum ResetFeedSource { Mirror, Upstream, Cloudflare }
 
 public sealed record ResetFeedFileRequest(string RequestId, DateTimeOffset StartedAtUtc, string? ETag)
 {
@@ -147,6 +147,8 @@ public static class ResetFeedFileProtocol
             if (status == "Success")
             {
                 if (data.ValueKind != JsonValueKind.Object || meta.ValueKind != JsonValueKind.Object)
+                    throw Failure(ResetFeedFileFailure.OutputInvalid);
+                if (request.Source == ResetFeedSource.Cloudflare && !names.Contains("mirror"))
                     throw Failure(ResetFeedFileFailure.OutputInvalid);
                 var json = "{\"data\":" + data.GetRawText() + ",\"meta\":" + meta.GetRawText() + "}";
                 if (root.TryGetProperty("mirror", out var mirror))

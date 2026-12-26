@@ -4,9 +4,10 @@ param([string]$SourcePath = (Join-Path $PSScriptRoot '../src/CodexQuota.Core/Res
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion -lt [version]'7.5') { throw 'PowerShell 7.5 or newer is required.' }
 $SourcePath = [IO.Path]::GetFullPath($SourcePath)
-$source = [IO.File]::ReadAllText($SourcePath)
+$sourceText = [IO.File]::ReadAllText($SourcePath)
+$Source = 'Mirror'
 $tokens = $null; $parseErrors = $null
-$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
+$ast = [Management.Automation.Language.Parser]::ParseInput($sourceText, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -ne 0) { throw 'Production PowerShell syntax validation failed.' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ('reset-ps-tests-' + [guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($work)
@@ -65,13 +66,13 @@ try {
     Assert-True ($functions.Count -ge 12) 'Production function extraction'
     $sends = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -eq 'SendAsync' }, $true)
     Assert-True ($sends.Count -eq 1) 'Exactly one SendAsync call site'
-    Assert-True ($source -notmatch '(?i)\b(Start-Sleep|Invoke-WebRequest|Invoke-RestMethod|Set-Acl|Set-ExecutionPolicy|Add-Type)\b|ServerCertificateCustomValidationCallback|SslProtocols|\.UseProxy\s*=|\.Proxy\s*=|DefaultProxy\s*=|GetProxy\(') 'No retries, alternate transport, TLS/proxy override or policy changes'
+    Assert-True ($sourceText -notmatch '(?i)\b(Start-Sleep|Invoke-WebRequest|Invoke-RestMethod|Set-Acl|Set-ExecutionPolicy|Add-Type)\b|ServerCertificateCustomValidationCallback|SslProtocols|\.UseProxy\s*=|\.Proxy\s*=|DefaultProxy\s*=|GetProxy\(') 'No retries, alternate transport, TLS/proxy override or policy changes'
     foreach ($setting in @('AllowAutoRedirect = $false', 'UseCookies = $false', 'UseDefaultCredentials = $false', 'Credentials = $null', 'DefaultProxyCredentials = $null', 'PreAuthenticate = $false')) {
-        Assert-True ($source.Contains('$handler.' + $setting)) "Anonymous handler setting: $setting"
+        Assert-True ($sourceText.Contains('$handler.' + $setting)) "Anonymous handler setting: $setting"
     }
-    Assert-True ($source.Contains('[IO.File]::Replace(') -and $source.Contains('[IO.FileMode]::CreateNew')) 'Atomic replace and exclusive temporary creation'
-    Assert-True ($source.Contains("if (`$_.Exception.Data['ResetEnvelopeTooLarge'] -ne `$true) { exit 2 }")) 'No I/O retry after denied write'
-    Assert-True (-not $source.Contains('.Exception.Message')) 'No exception message diagnostics'
+    Assert-True ($sourceText.Contains('[IO.File]::Replace(') -and $sourceText.Contains('[IO.FileMode]::CreateNew')) 'Atomic replace and exclusive temporary creation'
+    Assert-True ($sourceText.Contains("if (`$_.Exception.Data['ResetEnvelopeTooLarge'] -ne `$true) { exit 2 }")) 'No I/O retry after denied write'
+    Assert-True (-not $sourceText.Contains('.Exception.Message')) 'No exception message diagnostics'
 
     foreach ($etag in @('"abc"', 'W/"abc"', '""', ('"' + ('a' * 254) + '"'))) { Assert-True (Test-EntityTag $etag) 'Valid single ETag' }
     foreach ($etag in @('*', 'abc', 'w/"abc"', '"a", "b"', "`"a`"`n", "`"a`r`nb`"", ' "a"', ('"' + ('a' * 255) + '"'), 123)) { Assert-True (-not (Test-EntityTag $etag)) 'Invalid ETag rejected' }
@@ -88,7 +89,7 @@ try {
     $request = New-StatusRequest $null
     try {
         Assert-True ($request.RequestUri.AbsoluteUri -ceq 'https://codex-resets.com/api/v1/status') 'Direct source is fixed upstream'
-        Assert-True ($request.Headers.UserAgent.ToString() -ceq 'CodexQuotaTray/0.2.36') 'Honest fixed application User-Agent'
+        Assert-True ($request.Headers.UserAgent.ToString() -ceq 'CodexQuotaTray/0.2.53') 'Honest fixed application User-Agent'
         Assert-True ($request.Headers.IfNoneMatch.Count -eq 0 -and $null -eq $request.Headers.Authorization) 'Direct source is unconditional anonymous GET'
     } finally { $request.Dispose(); $Source = $savedSource }
     $savedSource = $source
@@ -99,6 +100,21 @@ try {
         Assert-True ($state.status -ceq 'Success' -and -not $state.Contains('mirror')) 'Direct body retains distinct provenance for strict Core parsing'
         $response.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('text/plain')
         Assert-True ((Convert-HttpResponse $response ([Threading.CancellationToken]::None)).errorCode -ceq 'ContentType') 'Direct source rejects text/plain while mirror accepts GitHub raw'
+    } finally { $response.Dispose(); $Source = $savedSource }
+    $savedSource = $source
+    $Source = 'Cloudflare'
+    $request = New-StatusRequest $null
+    try {
+        Assert-True ($request.RequestUri.AbsoluteUri -ceq 'https://codex-quota-reset-feed.huang-bch.workers.dev/status.json' -and $null -eq $request.Headers.Authorization) 'Cloudflare fixed public mirror GET'
+        Assert-True ($request.Headers.IfNoneMatch.Count -eq 0 -and $request.Headers.UserAgent.ToString() -ceq 'CodexQuotaTray/0.2.53') 'Unconditional identified anonymous read'
+    } finally { $request.Dispose() }
+    $response = New-TestResponse
+    try {
+        $response.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/json')
+        $state = Convert-HttpResponse $response ([Threading.CancellationToken]::None)
+        Assert-True ($state.status -ceq 'Success' -and $state.mirror.source -ceq 'https://codex-resets.com/api/v1/status') 'Cloudflare preserves original mirror provenance'
+        $response.Content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('text/plain')
+        Assert-True ((Convert-HttpResponse $response ([Threading.CancellationToken]::None)).errorCode -ceq 'ContentType') 'Cloudflare accepts only JSON media'
     } finally { $response.Dispose(); $Source = $savedSource }
     $request = New-StatusRequest $null
     try { Assert-True ($request.Headers.IfNoneMatch.Count -eq 0) 'No cache input omits conditional header' } finally { $request.Dispose() }

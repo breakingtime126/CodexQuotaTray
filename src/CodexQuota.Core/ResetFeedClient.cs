@@ -10,6 +10,13 @@ public sealed class ResetFeedClient : IDisposable
 {
     public static readonly Uri Endpoint = new("https://raw.githubusercontent.com/breakingtime126/CodexQuotaTray/reset-data/status.json");
     public static readonly Uri UpstreamEndpoint = new("https://codex-resets.com/api/v1/status");
+    public static readonly Uri CloudflareEndpoint = new("https://codex-quota-reset-feed.huang-bch.workers.dev/status.json");
+    internal static Uri GetEndpoint(ResetFeedSource source) => source switch
+    {
+        ResetFeedSource.Upstream => UpstreamEndpoint, ResetFeedSource.Cloudflare => CloudflareEndpoint,
+        ResetFeedSource.Mirror => Endpoint, _ => throw new ArgumentOutOfRangeException(nameof(source))
+    };
+    internal static bool IsMirrorSource(ResetFeedSource source) => source is ResetFeedSource.Mirror or ResetFeedSource.Cloudflare;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(12);
     private readonly Func<string?, CancellationToken, Task<HttpResponseMessage>> _read;
     private readonly IDisposable _owner;
@@ -17,22 +24,25 @@ public sealed class ResetFeedClient : IDisposable
     private readonly ResetFeedTransport _transport;
     private readonly bool _requireMirror;
     private readonly bool _requireUpstreamFreshness, _disableCache;
-    private readonly ResetFeedClient? _upstream, _fallback;
+    private readonly ResetFeedClient[]? _sources;
+    private readonly ResetFeedSource? _source;
+    private DateTimeOffset _nextAllowedAt = DateTimeOffset.MinValue;
     private readonly Func<DateTimeOffset> _utcNow = () => DateTimeOffset.UtcNow;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ResetFeedSnapshot? _cache;
     private EntityTagHeaderValue? _etag;
     private int _disposed;
 
-    public ResetFeedClient() : this(CreateSource(ResetFeedSource.Upstream), CreateSource(ResetFeedSource.Mirror)) { }
+    public ResetFeedClient() : this(CreateSource(ResetFeedSource.Upstream), CreateSource(ResetFeedSource.Cloudflare),
+        CreateSource(ResetFeedSource.Mirror)) { }
 
-    // Each source gets its own bounded attempt. Only a fully parsed, fresh upstream result wins.
-    internal ResetFeedClient(ResetFeedClient upstream, ResetFeedClient fallback)
+    // Each source gets its own bounded attempt. A fresh, fully parsed primary result always wins.
+    internal ResetFeedClient(params ResetFeedClient[] sources)
     {
-        _upstream = upstream;
-        _fallback = fallback;
+        if (sources.Length is < 2 or > 3) throw new ArgumentOutOfRangeException(nameof(sources));
+        _sources = sources;
         _read = null!;
-        _owner = upstream;
+        _owner = sources[0];
         _timeout = DefaultTimeout;
     }
 
@@ -40,21 +50,22 @@ public sealed class ResetFeedClient : IDisposable
     {
         var runner = new PowerShellResetFeedRunner(AppDomain.CurrentDomain.BaseDirectory);
         return new ResetFeedClient(new PowerShellResetFeedHandler(runner.FetchAsync, owner: runner, source: source),
-            transport: ResetFeedTransport.PowerShell7Json, requireMirror: source == ResetFeedSource.Mirror,
+            transport: ResetFeedTransport.PowerShell7Json, requireMirror: IsMirrorSource(source),
             requireUpstreamFreshness: source == ResetFeedSource.Upstream, disableCache: true,
-            endpoint: source == ResetFeedSource.Upstream ? UpstreamEndpoint : Endpoint);
+            endpoint: GetEndpoint(source), source: source);
     }
 
     /// <summary>Internal synthetic-response seam only. No built-in direct network handler exists.</summary>
     internal ResetFeedClient(HttpMessageHandler handler, TimeSpan? timeout = null,
         ResetFeedTransport transport = ResetFeedTransport.Injected, bool requireMirror = false, Func<DateTimeOffset>? utcNow = null,
-        bool requireUpstreamFreshness = false, bool disableCache = false, Uri? endpoint = null)
+        bool requireUpstreamFreshness = false, bool disableCache = false, Uri? endpoint = null, ResetFeedSource? source = null)
     {
         _timeout = timeout ?? DefaultTimeout;
         _transport = transport;
         _requireMirror = requireMirror;
         _requireUpstreamFreshness = requireUpstreamFreshness;
         _disableCache = disableCache;
+        _source = source;
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         if (_timeout <= TimeSpan.Zero || _timeout > TimeSpan.FromMinutes(2)) throw new ArgumentOutOfRangeException(nameof(timeout));
         var invoker = new HttpMessageInvoker(handler, disposeHandler: true);
@@ -72,10 +83,10 @@ public sealed class ResetFeedClient : IDisposable
 
     public async Task<ResetFeedReadResult> FetchAsync(CancellationToken cancellationToken = default)
     {
-        if (_upstream is not null)
+        if (_sources is not null)
         {
             using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            total.CancelAfter(TimeSpan.FromSeconds(24));
+            total.CancelAfter(TimeSpan.FromSeconds(_sources.Length * 12));
             var enteredChain = false;
             ResetFeedReadResult Stopped() => new(cancellationToken.IsCancellationRequested || Volatile.Read(ref _disposed) != 0
                 ? ResetFeedReadStatus.Cancelled : ResetFeedReadStatus.Timeout, Diagnostic:
@@ -87,11 +98,21 @@ public sealed class ResetFeedClient : IDisposable
                 await _gate.WaitAsync(total.Token).ConfigureAwait(false);
                 enteredChain = true;
                 if (Volatile.Read(ref _disposed) != 0) return Stopped();
-                var primary = await _upstream.FetchAsync(total.Token).ConfigureAwait(false);
-                if (total.IsCancellationRequested) return Stopped();
-                if (primary.IsSuccess || primary.Status == ResetFeedReadStatus.Cancelled) return primary;
-                var fallback = await _fallback!.FetchAsync(total.Token).ConfigureAwait(false);
-                return total.IsCancellationRequested ? Stopped() : fallback;
+                ResetFeedReadResult? last = null;
+                var attempted = new List<ResetFeedSource>();
+                foreach (var source in _sources)
+                {
+                    var read = await source.FetchAsync(total.Token).ConfigureAwait(false);
+                    if (read.Source is { } readSource && read.Diagnostic?.Stage != ResetFeedStage.Waiting) attempted.Add(readSource);
+                    last = read with { AttemptedSources = attempted.ToArray() };
+                    if (total.IsCancellationRequested) return Stopped();
+                    if (last.IsSuccess || last.Status == ResetFeedReadStatus.Cancelled || last.Diagnostic?.LocalFailure is
+                        ResetFeedFileFailure.MissingPowerShell or ResetFeedFileFailure.LaunchDenied or ResetFeedFileFailure.LaunchFailed or
+                        ResetFeedFileFailure.OutputWriteDenied or ResetFeedFileFailure.OutputWriteFailed or ResetFeedFileFailure.ScriptMismatch or
+                        ResetFeedFileFailure.CleanupPending or ResetFeedFileFailure.ProxyCredentialsPresent or
+                        ResetFeedFileFailure.ProxyInspectionFailed or ResetFeedFileFailure.SetupFailed) return last;
+                }
+                return last!;
             }
             catch (OperationCanceledException) { return Stopped(); }
             finally { if (enteredChain) _gate.Release(); }
@@ -104,7 +125,7 @@ public sealed class ResetFeedClient : IDisposable
             WebExceptionStatus? webStatus = null, ResetFeedFileFailure local = ResetFeedFileFailure.None,
             int? childExit = null, ResetFeedExceptionType exceptionType = ResetFeedExceptionType.None) =>
             new(status, snapshot, retry, new(stage, failure, httpStatus, clock.ElapsedMilliseconds, code, webStatus,
-                _transport, local, childExit, exceptionType));
+                _transport, local, childExit, exceptionType)) { Source = _source };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_timeout);
         var entered = false;
@@ -114,6 +135,9 @@ public sealed class ResetFeedClient : IDisposable
                 return Finish(ResetFeedReadStatus.Cancelled, failure: ResetFeedFailure.Cancelled);
             await _gate.WaitAsync(deadline.Token).ConfigureAwait(false);
             entered = true;
+            var now = _utcNow();
+            if (now < _nextAllowedAt)
+                return Finish(ResetFeedReadStatus.RateLimited, retry: _nextAllowedAt - now);
             stage = ResetFeedStage.Request;
             var pendingResponse = _read(_disableCache ? null : _etag?.ToString(), deadline.Token);
             try { await AsyncCompatibility.WaitAsync(pendingResponse, deadline.Token).ConfigureAwait(false); }
@@ -137,8 +161,15 @@ public sealed class ResetFeedClient : IDisposable
                     ? Finish(ResetFeedReadStatus.NotModified, _cache)
                     : Finish(ResetFeedReadStatus.InvalidResponse, failure: ResetFeedFailure.InvalidCache);
             if ((int)response.StatusCode == 429)
-                return Finish(ResetFeedReadStatus.RateLimited, retry: RetryDelay(response.Headers.RetryAfter),
-                    failure: ResetFeedFailure.HttpStatus);
+            {
+                var retry = RetryDelay(response.Headers.RetryAfter);
+                if (retry is { } delay)
+                {
+                    var at = _utcNow();
+                    _nextAllowedAt = delay > DateTimeOffset.MaxValue - at ? DateTimeOffset.MaxValue : at + delay;
+                }
+                return Finish(ResetFeedReadStatus.RateLimited, retry: retry, failure: ResetFeedFailure.HttpStatus);
+            }
             if (response.StatusCode != HttpStatusCode.OK)
                 return Finish(ResetFeedReadStatus.HttpError, failure: ResetFeedFailure.HttpStatus);
             if (response.Content is null)
@@ -223,15 +254,19 @@ public sealed class ResetFeedClient : IDisposable
         }
     }
 
-    private static TimeSpan? RetryDelay(RetryConditionHeaderValue? retry)
+    private TimeSpan? RetryDelay(RetryConditionHeaderValue? retry)
     {
-        var delay = retry?.Delta ?? (retry?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null);
+        var delay = retry?.Delta ?? (retry?.Date is { } date ? date - _utcNow() : (TimeSpan?)null);
         return delay is null ? null : delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0) { _owner.Dispose(); _fallback?.Dispose(); }
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _owner.Dispose();
+            if (_sources is not null) foreach (var source in _sources.Skip(1)) source.Dispose();
+        }
         // Do not dispose the semaphore while a cancelled request may still unwind.
     }
 }

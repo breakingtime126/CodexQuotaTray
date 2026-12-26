@@ -108,7 +108,9 @@ public static class ResetFeedDiagnosticText
                 " transport=" + (diagnostic is null ? "Unknown" : Label(diagnostic.Transport)) +
                 " local=" + (diagnostic is null ? "None" : Label(diagnostic.LocalFailure)) +
                 " childExit=" + (diagnostic?.ChildExitCode is { } childExit ? childExit.ToString(CultureInfo.InvariantCulture) : "None") +
-                " exceptionType=" + (diagnostic is null ? "None" : Label(diagnostic.ExceptionType)));
+                " exceptionType=" + (diagnostic is null ? "None" : Label(diagnostic.ExceptionType)) +
+                " source=" + (result?.Source is { } source ? Label(source) : "Unknown") +
+                " attempted=" + (result?.AttemptedSources is { Count: > 0 } sources ? string.Join(",", sources.Take(3).Select(Label)) : "None"));
             lines.Add("resetFeed data parse=" + (result?.Status == ResetFeedReadStatus.NotModified ? "RevalidatedCache" :
                 result?.IsSuccess == true ? "Passed" : diagnostic?.Failure == ResetFeedFailure.InvalidSchema ? "Failed" : "NotReached") +
                 " latestPresent=" + Flag(result?.Snapshot?.LatestReset is not null) +

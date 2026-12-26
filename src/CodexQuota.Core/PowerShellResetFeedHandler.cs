@@ -20,14 +20,14 @@ public sealed class PowerShellResetFeedHandler : HttpMessageHandler
         _fetch = fetch ?? throw new ArgumentNullException(nameof(fetch));
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _owner = owner;
-        if (source is not (ResetFeedSource.Mirror or ResetFeedSource.Upstream)) throw new ArgumentOutOfRangeException(nameof(source));
+        if (!Enum.IsDefined(typeof(ResetFeedSource), source)) throw new ArgumentOutOfRangeException(nameof(source));
         _source = source;
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (request.Method != HttpMethod.Get || request.RequestUri != (_source == ResetFeedSource.Upstream ? ResetFeedClient.UpstreamEndpoint : ResetFeedClient.Endpoint) || request.Content is not null ||
+        if (request.Method != HttpMethod.Get || request.RequestUri != ResetFeedClient.GetEndpoint(_source) || request.Content is not null ||
             request.Headers.Authorization is not null || request.Headers.Contains("Proxy-Authorization") ||
             request.Headers.IfNoneMatch.Count > 1)
             throw new ResetFeedFileException(ResetFeedFileFailure.OutputInvalid);

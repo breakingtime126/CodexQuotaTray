@@ -1,10 +1,10 @@
-# Fixed GitHub public mirror only; redirects are rejected, with no original-site fallback. Preserve system TLS/proxy routing; never send credentials.
+# Fixed original and public mirror JSON endpoints, no redirects. Preserve system TLS/proxy routing; never send credentials.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')][string]$RequestId,
     [Parameter(Mandatory)][string]$OutputPath,
     [string]$RequestPath,
-    [ValidateSet("Upstream", "Mirror")][string]$Source = "Mirror",
+    [ValidateSet("Upstream", "Cloudflare", "Mirror")][string]$Source = "Mirror",
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
@@ -88,7 +88,9 @@ function Get-ProxyFailureCode($Proxy) {
     return $null
 }
 function New-StatusRequest($ETag) {
-    $url = if ($Source -eq 'Upstream') { 'https://codex-resets.com/api/v1/status' } else { 'https://raw.githubusercontent.com/breakingtime126/CodexQuotaTray/reset-data/status.json' }
+    $url = if ($Source -eq 'Upstream') { 'https://codex-resets.com/api/v1/status' }
+        elseif ($Source -eq 'Cloudflare') { 'https://codex-quota-reset-feed.huang-bch.workers.dev/status.json' }
+        else { 'https://raw.githubusercontent.com/breakingtime126/CodexQuotaTray/reset-data/status.json' }
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $url)
     try {
         $cacheControl = [Net.Http.Headers.CacheControlHeaderValue]::new()
@@ -97,7 +99,7 @@ function New-StatusRequest($ETag) {
         $request.Headers.CacheControl = $cacheControl
         $request.Headers.Pragma.ParseAdd('no-cache')
         $request.Headers.Accept.ParseAdd('application/json')
-        $request.Headers.UserAgent.ParseAdd('CodexQuotaTray/0.2.36')
+        $request.Headers.UserAgent.ParseAdd('CodexQuotaTray/0.2.53')
         if ($null -ne $ETag) {
             if (-not (Test-EntityTag $ETag)) { Throw-StateFailure 'SetupFailed' }
             $request.Headers.IfNoneMatch.ParseAdd($ETag)
@@ -192,7 +194,7 @@ function Convert-HttpResponse([Net.Http.HttpResponseMessage]$Response, [Threadin
             $contentType = $null
             if ($types.Count -ne 1 -or -not [Net.Http.Headers.MediaTypeHeaderValue]::TryParse($types[0], [ref]$contentType) -or
                 (-not [string]::Equals($contentType.MediaType, 'application/json', [StringComparison]::OrdinalIgnoreCase) -and
-                 ($Source -eq 'Upstream' -or -not [string]::Equals($contentType.MediaType, 'text/plain', [StringComparison]::OrdinalIgnoreCase)))) { Throw-StateFailure 'ContentType' }
+                 ($Source -ne 'Mirror' -or -not [string]::Equals($contentType.MediaType, 'text/plain', [StringComparison]::OrdinalIgnoreCase)))) { Throw-StateFailure 'ContentType' }
         }
         $stage = 'ReadFailed'
         if ($null -ne $Response.Content.Headers.ContentLength -and $Response.Content.Headers.ContentLength -gt $limit) { Throw-StateFailure 'ResponseTooLarge' }

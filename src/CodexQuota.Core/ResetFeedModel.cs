@@ -30,6 +30,8 @@ public enum ResetFeedReadStatus
 public sealed record ResetFeedReadResult(ResetFeedReadStatus Status, ResetFeedSnapshot? Snapshot = null,
     TimeSpan? RetryAfter = null, ResetFeedDiagnostic? Diagnostic = null)
 {
+    public ResetFeedSource? Source { get; init; }
+    public IReadOnlyList<ResetFeedSource>? AttemptedSources { get; init; }
     public bool IsSuccess => Status is ResetFeedReadStatus.Success or ResetFeedReadStatus.NotModified &&
         Snapshot is not null;
 }

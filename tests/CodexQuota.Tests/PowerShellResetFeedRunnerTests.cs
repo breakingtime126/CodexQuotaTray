@@ -98,7 +98,7 @@ static class PowerShellResetFeedRunnerTests
             using var files = new TempDirectory();
             var directory = Path.Combine(files.Path, "folder with spaces");
             var pwsh = Path.Combine(directory, "pwsh.exe");
-            var script = Path.Combine(directory, "Fetch-ResetState-0.2.36.ps1");
+            var script = Path.Combine(directory, "Fetch-ResetState-0.2.53.ps1");
             var requestPath = Path.Combine(directory, ".reset-request." + Request.RequestId + ".json");
             var start = PowerShellResetFeedRunner.CreateStartInfo(pwsh, script, requestPath, Request.RequestId, directory);
             Check.Equal(pwsh, start.FileName);
@@ -272,7 +272,7 @@ static class PowerShellResetFeedRunnerTests
         public PowerShellResetFeedRunner Runner { get; }
         public int FactoryCalls => Volatile.Read(ref _factoryCalls);
         public string RequestPath => Path.Combine(_files.Path, ".reset-request." + Request.RequestId + ".json");
-        public string ScriptPath => Path.Combine(_files.Path, "Fetch-ResetState-0.2.36.ps1");
+        public string ScriptPath => Path.Combine(_files.Path, "Fetch-ResetState-0.2.53.ps1");
         public string OutputPath => Path.Combine(_files.Path, "reset-state.json");
         public string LockPath => Path.Combine(_files.Path, ".reset-state.lock");
 
