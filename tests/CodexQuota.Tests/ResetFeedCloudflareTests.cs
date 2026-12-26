@@ -82,6 +82,8 @@ static class ResetFeedCloudflareTests
                 Leaf(ResetFeedSource.Cloudflare,_=>{worker++;return Response(Mirror);},()=>at),Leaf(ResetFeedSource.Mirror,_=>throw new TestFailure("Unexpected GitHub"),()=>at));
             Check.True((await chain.FetchAsync()).IsSuccess);at=Now.AddMinutes(5);var second=await chain.FetchAsync();Check.True(second.IsSuccess);
             Check.True(second.AttemptedSources!.SequenceEqual(new[]{ResetFeedSource.Cloudflare}));
+            Check.Equal(ResetFeedSourceDisposition.RetryAfterSkipped,second.SourceObservations![0].Disposition);
+            Check.Equal(ResetFeedSourceDisposition.NotNeeded,second.SourceObservations![2].Disposition);
             Check.Equal(1,upstream);Check.Equal(2,worker);at=Now.AddMinutes(15);Check.True((await chain.FetchAsync()).IsSuccess);Check.Equal(2,upstream);
         });
         asyncTest("reset Cloudflare: missing shared PowerShell does not attempt mirror or launch another executable",async()=>{

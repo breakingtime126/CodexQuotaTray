@@ -9,7 +9,9 @@ public sealed class UpdateDownloadClient : IDisposable
     public const int MaximumManifestBytes = 32768;
     public const int MaximumAssetBytes = 30 * 1024 * 1024;
     private readonly string _stagingRoot;
-    private readonly Func<string> _powerShell;
+    private readonly Func<string> _selectTransport;
+    private readonly Func<Uri, bool> _routeAllowed;
+    public UpdateTransport LastTransport { get; private set; }
     private readonly Func<byte[]> _script;
     private readonly Func<ProcessStartInfo, IOwnedQuotaProcess> _processFactory;
     private readonly Func<bool> _supported;
@@ -17,15 +19,16 @@ public sealed class UpdateDownloadClient : IDisposable
     private int _inFlight, _disposed;
 
     public UpdateDownloadClient(string stagingRoot)
-        : this(stagingRoot, () => SelectPowerShell(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                Environment.GetFolderPath(Environment.SpecialFolder.System), File.Exists),
+        : this(stagingRoot, () => SelectTransport(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.System), ExistsUnambiguous, TrustedSystemCurl.Resolve),
             ReadEmbeddedScript, start => new OwnedQuotaProcess(start), () => Environment.OSVersion.Platform == PlatformID.Win32NT) { }
 
     internal UpdateDownloadClient(string stagingRoot, Func<string> powerShell, Func<byte[]> script,
-        Func<ProcessStartInfo, IOwnedQuotaProcess> processFactory, Func<bool> supported)
+        Func<ProcessStartInfo, IOwnedQuotaProcess> processFactory, Func<bool> supported, Func<Uri, bool>? routeAllowed = null)
     {
         _stagingRoot = Path.GetFullPath(stagingRoot);
-        _powerShell = powerShell; _script = script; _processFactory = processFactory; _supported = supported;
+        _selectTransport = powerShell; _script = script; _processFactory = processFactory; _supported = supported;
+        _routeAllowed = routeAllowed ?? (uri => TrustedSystemCurl.ValidateProxy(uri) == TrustedSystemCurlFailure.None);
     }
 
     internal static string SelectPowerShell(string programFiles, string systemDirectory, Func<string, bool> exists)
@@ -37,6 +40,26 @@ public sealed class UpdateDownloadClient : IDisposable
         var inbox = Path.Combine(systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         if (exists(inbox)) return inbox;
         throw new FileNotFoundException("Neither installed PowerShell 7 nor Windows PowerShell 5.1 was found.");
+    }
+
+
+    private static bool ExistsUnambiguous(string path)
+    {
+        // File.Exists hides access denial; a denied installed executable is not an absent one.
+        try { return (File.GetAttributes(path) & FileAttributes.Directory) == 0; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    internal static string SelectTransport(string programFiles, string systemDirectory, Func<string, bool> exists,
+        Func<string?> resolveCurl)
+    {
+        if (!Path.IsPathRooted(programFiles) || !Path.IsPathRooted(systemDirectory))
+            throw new InvalidDataException("Update transport roots must be absolute.");
+        var modern = Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe");
+        if (exists(modern)) return modern;
+        // Resolve a permitted native transport before a network request is made. Never switch after a denial.
+        return resolveCurl() ?? SelectPowerShell(programFiles, systemDirectory, exists);
     }
 
     public async Task<byte[]> FetchManifestAsync(CancellationToken cancellationToken)
@@ -63,6 +86,7 @@ public sealed class UpdateDownloadClient : IDisposable
         string? folder = null;
         IOwnedQuotaProcess? process = null;
         Task pipes = Task.CompletedTask;
+        Task<string>? diagnosticOutput = null;
         FileStream? scriptLease = null;
         var succeeded = false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
@@ -71,17 +95,30 @@ public sealed class UpdateDownloadClient : IDisposable
         {
             deadline.Token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _disposed) != 0) throw new OperationCanceledException(deadline.Token);
-            if (!_supported()) throw new PlatformNotSupportedException("Update transport requires Windows PowerShell 5.1 or PowerShell 7.");
-            var pwsh = _powerShell();
-            if (!Path.IsPathRooted(pwsh)) throw new InvalidDataException("PowerShell path must be absolute.");
+            if (!_supported()) throw new PlatformNotSupportedException("Update transport requires Windows.");
+            LastTransport = UpdateTransport.Unknown;
+            var pwsh = _selectTransport();
+            if (!Path.IsPathRooted(pwsh)) throw new InvalidDataException("Update transport path must be absolute.");
             RejectReparseAncestors(pwsh);
-            if (!File.Exists(pwsh)) throw new FileNotFoundException("Windows PowerShell 5.1 or PowerShell 7 is required for automatic updates.");
+            if (!File.Exists(pwsh)) throw new FileNotFoundException("Update transport is unavailable.");
+            LastTransport = Path.GetFileName(pwsh).ToLowerInvariant() switch
+            {
+                "curl.exe" => UpdateTransport.WindowsCurl, "pwsh.exe" => UpdateTransport.PowerShell7,
+                "powershell.exe" => UpdateTransport.WindowsPowerShell51, _ => UpdateTransport.Unknown
+            };
             RejectReparseAncestors(_stagingRoot);
             Directory.CreateDirectory(_stagingRoot);
             RejectReparseAncestors(_stagingRoot);
             folder = Path.Combine(_stagingRoot, "fetch-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             RejectReparseAncestors(folder);
+            if (LastTransport == UpdateTransport.WindowsCurl)
+            {
+                var result = await new UpdateCurlTransport(_processFactory, _routeAllowed).FetchAsync(pwsh, folder, version, deadline.Token).ConfigureAwait(false);
+                deadline.Token.ThrowIfCancellationRequested();
+                succeeded = true;
+                return result;
+            }
             var scriptPath = Path.Combine(folder, "Fetch-Update.ps1");
             scriptLease = PrepareScript(scriptPath, _script());
             var start = new ProcessStartInfo(pwsh)
@@ -96,14 +133,20 @@ public sealed class UpdateDownloadClient : IDisposable
             process = _processFactory(start);
             if (!process.Start()) throw new IOException("Could not start update transport.");
             process.StandardInput.Close();
-            pipes = Task.WhenAll(DiscardAsync(process.StandardOutput), DiscardAsync(process.StandardError));
+            diagnosticOutput = CaptureDiagnosticAsync(process.StandardOutput);
+            pipes = Task.WhenAll(diagnosticOutput, DiscardAsync(process.StandardError));
             while (true)
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 var exit = process.ObserveExit();
                 if (exit.RootExited && exit.TreeExited && exit.ExitCode is { } code)
                 {
-                    if (code != 0) throw new IOException("Update download failed; current version was not changed.");
+                    if (code != 0)
+                    {
+                        await Task.WhenAny(diagnosticOutput, Task.Delay(1000)).ConfigureAwait(false);
+                        var captured = diagnosticOutput.Status == TaskStatus.RanToCompletion ? diagnosticOutput.Result : "";
+                        throw new UpdateTransportException(UpdateTransportDiagnostic.FromPowerShell(LastTransport, captured, code));
+                    }
                     break;
                 }
                 await Task.Delay(100, deadline.Token).ConfigureAwait(false);
@@ -144,6 +187,7 @@ public sealed class UpdateDownloadClient : IDisposable
                 {
                     DeleteFileSafely(Path.Combine(folder, "Fetch-Update.ps1"));
                     DeleteFileSafely(Path.Combine(folder, "download.partial"));
+                    DeleteFileSafely(Path.Combine(folder, "download.headers"));
                     if (!succeeded) DeleteFileSafely(Path.Combine(folder, "download.bin"));
                     if (!succeeded) DeleteDirectoryIfEmpty(folder);
                 }
@@ -226,6 +270,23 @@ public sealed class UpdateDownloadClient : IDisposable
     {
         try { RejectReparseAncestors(path); Directory.Delete(path, recursive: false); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+    }
+    private static async Task<string> CaptureDiagnosticAsync(TextReader reader)
+    {
+        var text = new StringBuilder();
+        var buffer = new char[128];
+        var excessive = false;
+        try
+        {
+            int read;
+            while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0)
+            {
+                if (read + text.Length > 256) excessive = true;
+                if (!excessive) text.Append(buffer, 0, read);
+            }
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException) { return ""; }
+        return excessive ? "" : text.ToString();
     }
     private static async Task DiscardAsync(TextReader reader)
     {

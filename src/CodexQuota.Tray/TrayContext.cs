@@ -799,6 +799,7 @@ internal sealed class TrayContext : ApplicationContext
             _visibilityDiagnostic + "\r\n" + _visibilityExplanation + "\r\n" +
             SourceReadDiagnosticText.Format(snapshot) +
             "\r\n\r\n" + ResetFeedDiagnosticText.Format(resetSnapshot, _resetPresentation, DateTimeOffset.UtcNow) +
+            "\r\n\r\n" + _updates.Diagnostic +
             "\r\n最近本地响应元数据：\r\n" + OutputMetadataDiagnostic.Format(_speedResult, _speedUnavailable) +
             "\r\n\r\n" + _antigravity.Diagnostic + "\r\n\r\n当前轮与最近完成轮分别显示；generation 和 round 标明归属。未记录阶段不推断为已执行。自动模式允许顺序尝试；手动选择不回退。仅含固定标签、数字版本、阶段耗时和错误码；不含账号、地址、路径、令牌或服务原文。";
         using var dialog = new TrayDocumentDialog(UpdateWorkArea, version?.ToString() ?? "unknown", text);

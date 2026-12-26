@@ -18,6 +18,97 @@ static class UpdateDownloadTests
             Check.Throws<FileNotFoundException>(() => UpdateDownloadClient.SelectPowerShell(programFiles, system, _ => false));
             Check.Throws<InvalidDataException>(() => UpdateDownloadClient.SelectPowerShell("relative", system, _ => true));
         });
+        test("update transport: native curl selected only when installed PS7 absent, before network request", () =>
+        {
+            using var files = new TempDirectory();
+            var pf = Path.Combine(files.Path, "Program Files");
+            var system = Path.Combine(files.Path, "System32");
+            var ps7 = Path.Combine(pf, "PowerShell", "7", "pwsh.exe");
+            var ps51 = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+            var curl = Path.Combine(system, "curl.exe");
+            Check.Equal(ps7, UpdateDownloadClient.SelectTransport(pf, system, p => p == ps7, () => throw new TestFailure("Must not resolve curl after PS7 selected")));
+            Check.Equal(curl, UpdateDownloadClient.SelectTransport(pf, system, p => p == ps51, () => curl));
+            Check.Equal(ps51, UpdateDownloadClient.SelectTransport(pf, system, p => p == ps51, () => null));
+            Check.Throws<FileNotFoundException>(() => UpdateDownloadClient.SelectTransport(pf, system, _ => false, () => null));
+            Check.Throws<UnauthorizedAccessException>(() => UpdateDownloadClient.SelectTransport(pf, system,
+                _ => throw new UnauthorizedAccessException(), () => throw new TestFailure("Denied is not missing")));
+        });
+        test("update diagnostics: exact numeric denied record, untrusted output never copied", () =>
+        {
+            var diag = UpdateTransportDiagnostic.FromPowerShell(UpdateTransport.WindowsPowerShell51, "CQT_UPDATE_DIAG_V1 Request AccessDenied 0 10013\n", 1);
+            Check.Equal(UpdateTransportFailure.AccessDenied, diag.Failure);
+            Check.Equal(10013, diag.NativeCode!.Value);
+            Check.Equal(UpdateTransportStage.Request, diag.Stage);
+            Check.Equal(UpdateTransportFailure.Process, UpdateTransportDiagnostic.FromPowerShell(UpdateTransport.PowerShell7, "https://example.invalid/?token=private", 1).Failure);
+            Check.False(UpdateTransportDiagnostic.FromPowerShell(UpdateTransport.PowerShell7, "https://example.invalid/?token=private", 1).ToString().Contains("private"));
+        });
+        test("update curl: redirect parser uses final block, rejects duplicate or untrusted target", () =>
+        {
+            var current = UpdateCurlTransport.Endpoint(null);
+            var target = "https://release-assets.githubusercontent.com/example?temporary=1";
+            var next = UpdateCurlTransport.ParseRedirect("HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 302\r\nLocation: " + target + "\r\n\r\n", 302, current);
+            Check.Equal(target, next!.AbsoluteUri); Check.True(UpdateCurlTransport.IsAllowed(next));
+            Check.Null(UpdateCurlTransport.ParseRedirect("HTTP/2 302\r\nLocation: " + target + "\r\nLocation: " + target + "\r\n\r\n", 302, current));
+            Check.False(UpdateCurlTransport.IsAllowed(new Uri("https://example.invalid/update")));
+            Check.False(UpdateCurlTransport.IsAllowed(new Uri("https://github.com/unrelated/repo/releases/download/v1/a")));
+            Check.False(UpdateCurlTransport.IsAllowed(new Uri("http://github.com/breakingtime126/CodexQuotaTray/releases/latest/download/update.json")));
+        });
+        asyncTest("update curl: real download client follows only approved redirects and keeps staged bytes bounded", async () =>
+        {
+            using var files = new TempDirectory();
+            var curl = Path.Combine(files.Path, "curl.exe"); File.WriteAllText(curl, "fixture");
+            var staging = Path.Combine(files.Path, "staging");
+            var calls = 0;
+            using var client = new UpdateDownloadClient(staging, () => curl, () => throw new TestFailure("No PowerShell"),
+                start =>
+                {
+                    calls++;
+                    Check.False(start.UseShellExecute); Check.True(start.Arguments.StartsWith(StartupCommand.QuoteArgument("-q") + " ", StringComparison.Ordinal));
+                    Check.False(start.Arguments.Contains("--location")); Check.False(start.Arguments.Contains("--noproxy"));
+                    var folder = Directory.GetDirectories(staging).Single();
+                    var header = Path.Combine(folder, "download.headers");
+                    var output = Path.Combine(folder, "download.bin");
+                    if (calls == 1)
+                    {
+                        Check.True(start.Arguments.Contains("releases/latest/download/update.json"));
+                        File.WriteAllText(header, "HTTP/2 302\r\nLocation: https://release-assets.githubusercontent.com/example?temporary=1\r\n\r\n");
+                        File.WriteAllText(output, "redirect");
+                        return new FakeProcess { StandardOutput = new StringReader("302") };
+                    }
+                    Check.True(start.Arguments.Contains("https://release-assets.githubusercontent.com/example"));
+                    File.WriteAllText(header, "HTTP/2 200\r\n\r\n");
+                    File.WriteAllText(output, "signed fixture");
+                    return new FakeProcess { StandardOutput = new StringReader("200") };
+                }, () => true, _ => true);
+            Check.Equal("signed fixture", Encoding.UTF8.GetString(await client.FetchManifestAsync(CancellationToken.None)));
+            Check.Equal(UpdateTransport.WindowsCurl, client.LastTransport);
+            Check.Equal(2, calls);
+            Check.Equal(0, Directory.GetDirectories(staging).Length);
+        });
+        asyncTest("update curl: disallowed system proxy route stops before launching, no transport retry", async () =>
+        {
+            using var files = new TempDirectory();
+            var curl = Path.Combine(files.Path, "curl.exe"); File.WriteAllText(curl, "fixture");
+            using var client = new UpdateDownloadClient(Path.Combine(files.Path, "staging"), () => curl,
+                () => throw new TestFailure("No PowerShell"), _ => throw new TestFailure("No network request"), () => true, _ => false);
+            var error = await Check.ThrowsAsync<UpdateTransportException>(client.FetchManifestAsync(CancellationToken.None));
+            Check.Equal(UpdateTransportFailure.Proxy, error.Diagnostic.Failure);
+        });
+        asyncTest("update curl: rejects untrusted redirect and never follows", async () =>
+        {
+            using var files = new TempDirectory();
+            var curl = Path.Combine(files.Path, "curl.exe"); File.WriteAllText(curl, "fixture");
+            var staging = Path.Combine(files.Path, "staging"); var calls = 0;
+            using var client = new UpdateDownloadClient(staging, () => curl, () => throw new TestFailure("No PowerShell"),
+                _ =>
+                {
+                    calls++; var folder = Directory.GetDirectories(staging).Single();
+                    File.WriteAllText(Path.Combine(folder, "download.headers"), "HTTP/2 302\r\nLocation: https://example.invalid/file\r\n\r\n");
+                    return new FakeProcess { StandardOutput = new StringReader("302") };
+                }, () => true, _ => true);
+            await Check.ThrowsAsync<UpdateTransportException>(client.FetchManifestAsync(CancellationToken.None));
+            Check.Equal(1, calls);
+        });
         test("update transport: embedded script uses PS5.1-compatible body API and scoped TLS", () =>
         {
             using var stream = typeof(UpdateDownloadClient).Assembly.GetManifestResourceStream("CodexQuota.Update.ps1")!;
@@ -121,7 +212,7 @@ static class UpdateDownloadTests
         public bool Start() { Started.TrySetResult(true); return true; }
         public bool HasOwnedProcess => Started.Task.IsCompleted;
         public CliStartOperation StartOperation => CliStartOperation.ManagedProcessStart;
-        public TextReader StandardOutput { get; } = new StringReader("");
+        public TextReader StandardOutput { get; set; } = new StringReader("");
         public TextReader StandardError { get; } = new StringReader("");
         public TextWriter StandardInput { get; } = new StringWriter();
         public void RequestTermination() { Terminated = true; Exited = true; }

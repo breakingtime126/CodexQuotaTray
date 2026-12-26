@@ -15,8 +15,12 @@ public static class ResetFeedMirror
         success - now <= FutureTolerance && now - success < MaximumAge;
 
     public static bool TryParse(byte[] bytes, DateTimeOffset now, out ResetFeedSnapshot? snapshot)
+        => TryParse(bytes, now, out snapshot, out _);
+
+    internal static bool TryParse(byte[] bytes, DateTimeOffset now, out ResetFeedSnapshot? snapshot, out ResetFeedFailure freshnessFailure)
     {
         snapshot = null;
+        freshnessFailure = ResetFeedFailure.None;
         if (bytes.Length == 0 || bytes.Length > ResetFeedParser.MaximumBodyBytes) return false;
         try
         {
@@ -32,9 +36,10 @@ public static class ResetFeedMirror
             if (text is null || text.Length > 64 || !text.Contains("T") ||
                 !(text.EndsWith("Z", StringComparison.Ordinal) || text.EndsWith("+00:00", StringComparison.Ordinal)) ||
                 !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var success) ||
-                success.Offset != TimeSpan.Zero || !IsFresh(success, now)) return false;
+                success.Offset != TimeSpan.Zero) return false;
             var api = "{\"data\":" + root.GetProperty("data").GetRawText() + ",\"meta\":" + root.GetProperty("meta").GetRawText() + "}";
             if (!ResetFeedParser.TryParse(Encoding.UTF8.GetBytes(api), out var parsed)) return false;
+            if (!IsFresh(success, now)) { freshnessFailure = success - now > FutureTolerance ? ResetFeedFailure.FutureData : ResetFeedFailure.StaleData; return false; }
             snapshot = parsed! with { UpstreamSuccessAtUtc = success };
             return true;
         }

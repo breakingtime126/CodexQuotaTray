@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $handler = $null; $client = $null; $response = $null; $request = $null
 $inputStream = $null; $outputStream = $null; $deadline = $null
+$stage = "Setup"; $status = 0
 $output = Join-Path $PSScriptRoot 'download.bin'
 $partial = Join-Path $PSScriptRoot 'download.partial'
 function Assert-SafePath([string]$Path) {
@@ -66,8 +67,9 @@ try {
         $request.Headers.UserAgent.ParseAdd('CodexQuotaTray-Updater/1')
         $request.Headers.CacheControl = [Net.Http.Headers.CacheControlHeaderValue]::new()
         $request.Headers.CacheControl.NoCache = $true
+        $stage = "Request"; $status = 0
         $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token).GetAwaiter().GetResult()
-        $status = [int]$response.StatusCode
+        $stage = "Headers"; $status = [int]$response.StatusCode
         if ($status -in @(301, 302, 303, 307, 308)) {
             if ($redirects -eq 5 -or $null -eq $response.Headers.Location) { throw 'Too many redirects.' }
             $next = $response.Headers.Location
@@ -84,6 +86,7 @@ try {
     if ($null -eq $response -or [int]$response.StatusCode -ne 200) { throw 'Missing update response.' }
     $expectedLength = $response.Content.Headers.ContentLength
     if ($null -ne $expectedLength -and ($expectedLength -le 0 -or $expectedLength -gt $limit)) { throw 'Invalid response size.' }
+    $stage = "Body"
     $inputStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
     $outputStream = [IO.FileStream]::new($partial, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     $buffer = [byte[]]::new(16384); [long]$total = 0
@@ -95,12 +98,36 @@ try {
         $outputStream.Write($buffer, 0, $count)
     }
     if ($total -eq 0 -or ($null -ne $expectedLength -and $total -ne $expectedLength)) { throw 'Truncated update response.' }
+    $stage = "Write"
     $outputStream.Flush($true); $outputStream.Dispose(); $outputStream = $null
     Assert-SafePath $output
     [IO.File]::Move($partial, $output)
     exit 0
 } catch {
-    # Do not print signed CDN URLs, filesystem paths or environment details.
+    # Report only fixed labels and numeric values; never raw exception strings or CDN URLs.
+    $failure = if ($status -ge 400) { "Http" } else { "Unknown" }; $native = 0
+    $exception = $_.Exception
+    for ($i = 0; $i -lt 8 -and $null -ne $exception; $i++) {
+        if ($exception -is [ComponentModel.Win32Exception]) { $native = $exception.NativeErrorCode }
+        if ($exception -is [UnauthorizedAccessException]) { $failure = "AccessDenied" }
+        elseif ($exception -is [Net.Sockets.SocketException]) {
+            $failure = switch ($exception.SocketErrorCode.ToString()) {
+                "AccessDenied" { "AccessDenied" }
+                "HostNotFound" { "Dns" }
+                "TryAgain" { "Dns" }
+                "NoData" { "Dns" }
+                "TimedOut" { "Timeout" }
+                default { "Network" }
+            }
+        }
+        elseif ($exception -is [Security.Authentication.AuthenticationException]) { $failure = "Tls" }
+        elseif ($exception -is [OperationCanceledException]) { $failure = "Timeout" }
+        elseif ($exception -is [Net.Http.HttpRequestException] -and $failure -eq "Unknown") { $failure = "Network" }
+        elseif ($exception -is [IO.IOException] -and $failure -eq "Unknown") { $failure = "FileAccess" }
+        elseif ($exception.Message -eq "Credentialed proxy not supported.") { $failure = "Proxy" }
+        $exception = $exception.InnerException
+    }
+    [Console]::Out.WriteLine(("CQT_UPDATE_DIAG_V1 {0} {1} {2} {3}" -f $stage,$failure,$status,$native))
     exit 1
 } finally {
     if ($null -ne $outputStream) { $outputStream.Dispose() }

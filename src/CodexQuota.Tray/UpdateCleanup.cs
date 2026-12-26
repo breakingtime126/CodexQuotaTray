@@ -44,7 +44,7 @@ internal static class UpdateCleanup
                 var name = Path.GetFileName(child);
                 if (!name.StartsWith("fetch-", StringComparison.Ordinal) || !Guid.TryParseExact(name.Substring(6), "N", out _)) continue;
                 foreach (var file in Directory.EnumerateFiles(child))
-                    if (new[] { "download.bin", "download.partial", "Fetch-Update.ps1" }.Contains(Path.GetFileName(file)))
+                    if (new[] { "download.bin", "download.partial", "download.headers", "Fetch-Update.ps1" }.Contains(Path.GetFileName(file)))
                     { UpdateTransaction.NoLinks(file); File.Delete(file); }
                 if (!Directory.EnumerateFileSystemEntries(child).Any()) Directory.Delete(child);
             }

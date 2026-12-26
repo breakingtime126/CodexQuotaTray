@@ -32,6 +32,7 @@ public sealed record ResetFeedReadResult(ResetFeedReadStatus Status, ResetFeedSn
 {
     public ResetFeedSource? Source { get; init; }
     public IReadOnlyList<ResetFeedSource>? AttemptedSources { get; init; }
+    public IReadOnlyList<ResetFeedSourceObservation>? SourceObservations { get; init; }
     public bool IsSuccess => Status is ResetFeedReadStatus.Success or ResetFeedReadStatus.NotModified &&
         Snapshot is not null;
 }

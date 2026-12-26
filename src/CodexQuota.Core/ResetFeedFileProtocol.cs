@@ -20,7 +20,8 @@ public enum ResetFeedFileFailure
     None, MissingPowerShell, LaunchDenied, LaunchFailed, OutputWriteDenied, OutputMissing,
     OutputTooLarge, OutputInvalid, OutputStale, RequestFailed, RequestTimeout, CleanupPending,
     OutputWriteFailed, ChildFailed, ScriptMismatch, FetchFailed, ReadFailed, ParseFailed,
-    ContentType, ProxyCredentialsPresent, ProxyInspectionFailed, SetupFailed
+    ContentType, ProxyCredentialsPresent, ProxyInspectionFailed, SetupFailed,
+    MissingCurl, UnsafeCurlPath, ProxyRouteUnsupported, CurlEnvironmentUnsupported
 }
 
 public enum ResetFeedExceptionType
@@ -37,9 +38,10 @@ public sealed class ResetFeedFileException : HttpRequestException
     public int? ChildExitCode { get; }
     public ResetFeedExceptionType ExceptionType { get; }
     public int? HttpStatus { get; }
+    public ResetFeedStage? Stage { get; }
 
     public ResetFeedFileException(ResetFeedFileFailure failure, int? nativeCode = null, int? childExitCode = null,
-        ResetFeedExceptionType exceptionType = ResetFeedExceptionType.None, int? httpStatus = null)
+        ResetFeedExceptionType exceptionType = ResetFeedExceptionType.None, int? httpStatus = null, ResetFeedStage? stage = null)
         : base("Optional reset file transport failed.")
     {
         Failure = Enum.IsDefined(typeof(ResetFeedFileFailure), failure) ? failure : ResetFeedFileFailure.OutputInvalid;
@@ -47,6 +49,7 @@ public sealed class ResetFeedFileException : HttpRequestException
         ChildExitCode = childExitCode;
         ExceptionType = Enum.IsDefined(typeof(ResetFeedExceptionType), exceptionType) ? exceptionType : ResetFeedExceptionType.Other;
         HttpStatus = httpStatus is >= 100 and <= 599 ? httpStatus : null;
+        Stage = stage;
     }
 }
 

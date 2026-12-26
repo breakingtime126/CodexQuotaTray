@@ -733,6 +733,7 @@ OutputSpeedParserTests.Register(Test);
 RolloutModelRecoveryTests.Register(Test);
 BackendCleanupTests.Register(Test, AsyncTest);
 ResetFeedTests.Register(Test, AsyncTest);
+ResetFeedCurlTests.Register(Test, AsyncTest);
 ResetFeedCloudflareTests.Register(Test, AsyncTest);
 ResetFeedFileTests.Register(Test, AsyncTest);
 PowerShellResetFeedRunnerTests.Register(Test, AsyncTest);
