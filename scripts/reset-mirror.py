@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mirror only the anonymous Codex Resets public status; never accept client data."""
 import argparse
+import base64
 import datetime as dt
 import json
 import math
@@ -15,6 +16,8 @@ REPOSITORY = 'breakingtime126/CodexQuotaTray'
 BRANCH = 'reset-data'
 LIMIT = 65536
 UTC = dt.timezone.utc
+MAXIMUM_AGE = dt.timedelta(minutes=60)
+FUTURE_TOLERANCE = dt.timedelta(minutes=5)
 
 
 def require(condition):
@@ -127,11 +130,40 @@ def fetch():
         return parse(response.read(LIMIT + 1))
 
 
+def require_fresh(generated, now):
+    require(now.tzinfo is not None and -FUTURE_TOLERANCE <= now - generated < MAXIMUM_AGE)
+
+
+def parse_mirror(body):
+    require(0 < len(body) <= LIMIT)
+    value = json.loads(body.decode('utf-8', errors='strict'), object_pairs_hook=unique,
+                       parse_constant=lambda _: require(False))
+    obj(value, 'mirrorSchemaVersion upstreamSuccessAtUtc source data meta')
+    require(type(value['mirrorSchemaVersion']) is int and value['mirrorSchemaVersion'] == 1)
+    require(value['source'] == SOURCE)
+    success = timestamp(value['upstreamSuccessAtUtc'])
+    require(success.utcoffset() == dt.timedelta(0))
+    validate({'data': value['data'], 'meta': value['meta']})
+    return value
+
+
+def is_newer(candidate, previous):
+    current_generation = timestamp(candidate['meta']['generated_at'])
+    previous_generation = timestamp(previous['meta']['generated_at'])
+    if current_generation < previous_generation:
+        return False
+    if current_generation == previous_generation:
+        # An equal generation cannot legitimately describe different contents.
+        require(candidate['data'] == previous['data'])
+    return timestamp(candidate['upstreamSuccessAtUtc']) > timestamp(previous['upstreamSuccessAtUtc'])
+
+
 def produce(fetcher=fetch, now=None):
     api = fetcher()  # Do not create a successful timestamp until a complete validated fetch.
     validate(api)
     now = now or dt.datetime.now(UTC)
     require(now.tzinfo is not None)
+    require_fresh(timestamp(api['meta']['generated_at']), now)
     envelope = dict(mirrorSchemaVersion=1, upstreamSuccessAtUtc=now.astimezone(UTC).isoformat().replace('+00:00', 'Z'),
                     source=SOURCE, data=api['data'], meta=api['meta'])
     body = (json.dumps(envelope, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
@@ -141,38 +173,86 @@ def produce(fetcher=fetch, now=None):
 
 def write_snapshot(path, fetcher=fetch, now=None):
     body = produce(fetcher, now)
+    if path.exists():
+        previous = path.read_bytes()
+        if not is_newer(parse_mirror(body), parse_mirror(previous)):
+            return previous
     temporary = path.with_suffix('.tmp')
     temporary.write_bytes(body)
     temporary.replace(path)
     return body
 
 
-def publish(body):
-    """Use the job-scoped built-in token; no persisted credential or additional secret."""
+def publish(body, now=None):
+    """Publish only validated fresh public data, never overwrite a newer source snapshot."""
     token = os.environ['GH_TOKEN']
     require(os.environ.get('GITHUB_REPOSITORY') == REPOSITORY)
+    candidate = parse_mirror(body)
+    def check_fresh():
+        current = now or dt.datetime.now(UTC)
+        require_fresh(timestamp(candidate['meta']['generated_at']), current)
+        require_fresh(timestamp(candidate['upstreamSuccessAtUtc']), current)
+    check_fresh()
+
     def api(path, payload=None, method=None):
         request = urllib.request.Request('https://api.github.com/repos/' + REPOSITORY + path,
             data=None if payload is None else json.dumps(payload).encode(), method=method,
             headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
                      'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json'})
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
-            return json.load(response)
-    try:
-        head = api('/git/ref/heads/' + BRANCH)['object']['sha']
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
-        head = None
-    tree = api('/git/trees', {'tree': [{'path': 'status.json', 'mode': '100644', 'type': 'blob',
-                                       'content': body.decode('utf-8')}]})
-    commit = api('/git/commits', {'message': 'Refresh public reset status (Codex Resets attribution in source)',
-        'tree': tree['sha'], 'parents': [] if head is None else [head]})
-    if head is None:
-        api('/git/refs', {'ref': 'refs/heads/' + BRANCH, 'sha': commit['sha']})
-    else:
-        api('/git/refs/heads/' + BRANCH, {'sha': commit['sha'], 'force': False}, 'PATCH')
-    print('Published validated public reset snapshot to reset-data/status.json')
+            raw = response.read(131073)
+            require(0 < len(raw) <= 131072)
+            return json.loads(raw)
+
+    def sha(value):
+        require(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{40}', value) is not None)
+        return value
+
+    def read_head():
+        try:
+            return sha(api('/git/ref/heads/' + BRANCH)['object']['sha'])
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            return None
+
+    # A conflict may be another writer. Always reload the actual head and compare
+    # its original source generation before making a new commit. Never force-push.
+    head = read_head()
+    for attempt in range(2):
+        check_fresh()
+        if head is not None:
+            previous = api('/contents/status.json?ref=' + head)
+            require(previous['encoding'] == 'base64')
+            require(type(previous['size']) is int and 0 < previous['size'] <= LIMIT)
+            encoded = ''.join(previous['content'].splitlines())
+            require(len(encoded) <= ((LIMIT + 2) // 3) * 4)
+            previous_body = base64.b64decode(encoded, validate=True)
+            require(len(previous_body) == previous['size'])
+            if not is_newer(candidate, parse_mirror(previous_body)):
+                print('Kept newer or equal public reset snapshot; no write')
+                return False
+        tree = api('/git/trees', {'tree': [{'path': 'status.json', 'mode': '100644', 'type': 'blob',
+                                           'content': body.decode('utf-8')}]})
+        commit = api('/git/commits', {'message': 'Refresh public reset status (Codex Resets attribution in source)',
+            'tree': sha(tree['sha']), 'parents': [] if head is None else [head]})
+        commit_sha = sha(commit['sha'])
+        check_fresh()
+        try:
+            if head is None:
+                api('/git/refs', {'ref': 'refs/heads/' + BRANCH, 'sha': commit_sha})
+            else:
+                api('/git/refs/heads/' + BRANCH, {'sha': commit_sha, 'force': False}, 'PATCH')
+            print('Published validated public reset snapshot to reset-data/status.json')
+            return True
+        except urllib.error.HTTPError as error:
+            if error.code not in (409, 422) or attempt != 0:
+                raise
+            changed = read_head()
+            if changed == head:
+                raise
+            head = changed
+    raise RuntimeError('Public reset mirror could not publish')
 
 
 if __name__ == '__main__':
